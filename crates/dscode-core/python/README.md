@@ -1,10 +1,10 @@
 # dscode-core Python Bindings
 
 [![PyPI](https://img.shields.io/pypi/v/dscode-core.svg)](https://pypi.org/project/dscode-core/)
-[![CI](https://github.com/dipankar/dscode/actions/workflows/ci.yml/badge.svg)](https://github.com/dipankar/dscode/actions/workflows/ci.yml)
+[![CI](https://github.com/dmware-net/dscode/actions/workflows/ci.yml/badge.svg)](https://github.com/dmware-net/dscode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Python bindings for [dscode-core](https://github.com/dipankar/dscode), the core Rust library behind [DSCode](https://github.com/dipankar/dscode) — a hackable VS Code alternative. Provides a high-performance rope-based text buffer and cross-platform directory resolution for building Python-native editors and developer tools.
+Python bindings for [dscode-core](https://github.com/dmware-net/dscode), the core Rust library behind [DSCode](https://github.com/dmware-net/dscode) — a hackable VS Code alternative. Provides a high-performance rope-based text buffer and cross-platform directory resolution for building Python-native editors and developer tools.
 
 ## Installation
 

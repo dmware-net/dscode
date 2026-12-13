@@ -31,7 +31,7 @@ All publishing to crates.io, PyPI, and npm uses **OIDC-based trusted publishing*
 
 ### Prerequisites
 
-- You have push access to `main` on `dipankar/dscode`.
+- You have push access to `main` on `dmware-net/dscode`.
 - Your working tree is clean.
 - You are on the `main` branch.
 - All CI checks on `main` are green.

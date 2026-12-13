@@ -1,10 +1,10 @@
 # dscode
 
 [![PyPI](https://img.shields.io/pypi/v/dscode.svg)](https://pypi.org/project/dscode/)
-[![CI](https://github.com/dipankar/dscode/actions/workflows/ci.yml/badge.svg)](https://github.com/dipankar/dscode/actions/workflows/ci.yml)
+[![CI](https://github.com/dmware-net/dscode/actions/workflows/ci.yml/badge.svg)](https://github.com/dmware-net/dscode/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Install [DSCode](https://github.com/dipankar/dscode) — a fast, hackable Visual Studio Code alternative built with Rust and Tauri — directly from PyPI.
+Install [DSCode](https://github.com/dmware-net/dscode) — a fast, hackable Visual Studio Code alternative built with Rust and Tauri — directly from PyPI.
 
 ## Install
 

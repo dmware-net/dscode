@@ -8,13 +8,14 @@ A single-file editor with LSP support in under 50 lines of Rust:
 
 ```rust
 use dscode_core::TextBuffer;
-use dscode_lsp::{LspManager, LspServerPool, LspServerStrategy};
+use dscode_lsp::{LspServerPool, LspServerStrategy};
+use url::Url;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Load a file into a rope-backed buffer
     let source = std::fs::read_to_string("src/main.rs")?;
-    let mut buffer = TextBuffer::new(&source);
+    let buffer = TextBuffer::new(&source);
 
     // Start rust-analyzer
     let pool = LspServerPool::new(LspServerStrategy::OnePerLanguage);
@@ -22,11 +23,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Request hover info at line 10, column 5
     let client = pool.get_server("rust", None).await?;
-    let hover = client.hover("file:///src/main.rs", 10, 5).await?;
+    let hover = client.hover(Url::parse("file:///src/main.rs")?, 10, 5).await?;
     println!("{:?}", hover);
 
-    // Edit the buffer
-    buffer.insert(0, "// Header\n");
     println!("{}", buffer.get_text());
 
     Ok(())
@@ -83,20 +82,12 @@ fn setup_terminal(app: AppHandle) {
 Run extension scanning and workspace analysis without a UI:
 
 ```rust
-use dscode_session::{ConfigurationStore, WorkspaceManager};
+use dscode_session::ConfigurationStore;
 use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Build a workspace in-memory
-    let mut workspace = WorkspaceManager::new();
-    workspace.add_folder(PathBuf::from("/repo"))?;
-
-    // Search files
-    let files = workspace.find_files("**/*.rs", &Default::default())?;
-    println!("Found {} Rust files", files.len());
-
     // Read configuration
-    let mut config = ConfigurationStore::default_in_dir(Path::new("/repo/.dscode"))?;
+    let config = ConfigurationStore::new(PathBuf::from("/repo/.dscode/settings.json"))?;
     let settings = config.snapshot(None);
     println!("Settings: {:?}", settings);
 

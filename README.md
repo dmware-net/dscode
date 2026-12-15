@@ -74,11 +74,13 @@ println!("Config dir: {:?}", dirs.config_dir);
 ```
 
 ```rust
-use dscode_lsp::{LspManager, LspServerPool, LspServerStrategy};
+use dscode_lsp::LspManager;
 
-let pool = LspServerPool::new(LspServerStrategy::OnePerLanguage);
-let manager = LspManager::new(pool);
-manager.register_server("rust", "rust-analyzer", vec!["--stdio".into()]);
+#[tokio::main]
+async fn main() {
+    let manager = LspManager::new();
+    manager.register_server("rust", "rust-analyzer", vec!["--stdio".into()]).await;
+}
 ```
 
 Each crate has optional Tauri integration via a feature flag, so the same crate works in a desktop app or a headless CI runner:

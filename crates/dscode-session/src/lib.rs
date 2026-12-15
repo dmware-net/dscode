@@ -113,3 +113,7 @@ pub use dscode_extension_host::SecretStorage;
 pub use dscode_lsp::LspServerPool;
 /// Strategy for spawning LSP server instances.
 pub use dscode_lsp::LspServerStrategy;
+
+#[cfg(doctest)]
+#[doc = include_str!("../doctests/library_guide_headless.md")]
+mod library_guide_headless {}

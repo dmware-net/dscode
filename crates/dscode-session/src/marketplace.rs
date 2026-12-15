@@ -11,6 +11,7 @@ use tracing::{error, info, warn};
 
 static HTTP_CLIENT: Lazy<reqwest::Client> = Lazy::new(reqwest::Client::new);
 
+// Any endpoint added here must be documented in documentation/docs/reference/network-and-data.md
 const MARKETPLACE_API_URL: &str =
     "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery";
 const MARKETPLACE_API_VERSION: &str = "3.0-preview.1";

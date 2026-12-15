@@ -52,6 +52,14 @@ Find answers to the most common questions about DSCode below. Each question expa
 
     Yes. Thanks to Tauri's build system, DSCode can produce a **single portable binary** that requires no installation. On Windows, a standalone `.exe` is available alongside the installer. On Linux, the `.AppImage` format provides a portable option. On macOS, the `.app` bundle can be run from any location without installation.
 
+??? question "What network connections does DSCode make?"
+
+    Only one, and only when you ask for it: the application's own code contacts the VS Code Marketplace (`marketplace.visualstudio.com` for search and metadata, `*.gallerycdn.vsassets.io` for `.vsix` downloads). It sends no telemetry and runs no update check — the Tauri updater is configured inactive with no endpoint.
+
+    Installed extensions run in their own Node.js process and can make whatever requests they like; language servers and debug adapters are separate programs with their own behaviour. Proxy settings come from `HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` (and the OS proxy configuration), since the marketplace client is a default `reqwest` client.
+
+    The full table — every host, what triggers it, what it sends, and how to block it — is in [Network and Data Handling](reference/network-and-data.md).
+
 ---
 
 ## Extensions

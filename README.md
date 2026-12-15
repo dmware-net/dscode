@@ -304,6 +304,7 @@ See [SECURITY.md](SECURITY.md) for the disclosure process.
 
 ## Documentation
 
+- [Network and Data Handling](documentation/docs/reference/network-and-data.md)
 - [Architecture Overview](docs/architecture/overview.md)
 - [IPC Design](docs/architecture/ipc-design.md)
 - [Extension System](docs/architecture/extension-system.md)

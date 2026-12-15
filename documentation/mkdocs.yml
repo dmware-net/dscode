@@ -158,6 +158,7 @@ nav:
     - contributing/code-style.md
     - contributing/pull-request-guidelines.md
   - Reference:
+    - reference/network-and-data.md
     - reference/cli-commands.md
     - reference/configuration-options.md
     - reference/keyboard-shortcuts-reference.md

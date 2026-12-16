@@ -960,7 +960,8 @@ fn install_vsix(vsix_path: String, extensions_root: PathBuf) -> Result<Installed
         let mut file =
             archive.by_index(i).map_err(|e| format!("Failed to read archive entry: {}", e))?;
 
-        let file_path = file.name().to_string();
+        let file_path =
+            file.name().map_err(|e| format!("Invalid archive entry name: {}", e))?.to_string();
 
         if file_path == "extension/package.json" {
             let mut contents = String::new();
@@ -1012,7 +1013,8 @@ fn install_vsix(vsix_path: String, extensions_root: PathBuf) -> Result<Installed
         let mut file =
             archive.by_index(i).map_err(|e| format!("Failed to read archive entry: {}", e))?;
 
-        let path = file.name().to_string();
+        let path =
+            file.name().map_err(|e| format!("Invalid archive entry name: {}", e))?.to_string();
 
         // Security: validate that the path does not contain directory traversal
         if path.contains("..") {

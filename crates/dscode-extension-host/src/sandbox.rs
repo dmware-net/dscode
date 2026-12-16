@@ -95,26 +95,26 @@ fn apply_bubblewrap_sandbox(
 
     let mut bwrap = Command::new("bwrap");
 
-    bwrap.args(&["--ro-bind", "/usr", "/usr"]);
-    bwrap.args(&["--ro-bind", "/lib", "/lib"]);
-    bwrap.args(&["--ro-bind", "/lib64", "/lib64"]);
-    bwrap.args(&["--ro-bind", "/bin", "/bin"]);
-    bwrap.args(&["--ro-bind", "/sbin", "/sbin"]);
-    bwrap.args(&["--proc", "/proc"]);
-    bwrap.args(&["--dev", "/dev"]);
-    bwrap.args(&["--bind", "/tmp", "/tmp"]);
+    bwrap.args(["--ro-bind", "/usr", "/usr"]);
+    bwrap.args(["--ro-bind", "/lib", "/lib"]);
+    bwrap.args(["--ro-bind", "/lib64", "/lib64"]);
+    bwrap.args(["--ro-bind", "/bin", "/bin"]);
+    bwrap.args(["--ro-bind", "/sbin", "/sbin"]);
+    bwrap.args(["--proc", "/proc"]);
+    bwrap.args(["--dev", "/dev"]);
+    bwrap.args(["--bind", "/tmp", "/tmp"]);
 
     if let Some(home) = std::env::var_os("HOME") {
         let home_str = home.to_string_lossy();
-        bwrap.args(&["--ro-bind", &*home_str, &*home_str]);
+        bwrap.args(["--ro-bind", &*home_str, &*home_str]);
 
         if config.allow_file_write {
             let dscode_dir = format!("{}/.dscode", home_str);
             let local_share = format!("{}/.local/share", home_str);
             let _ = std::fs::create_dir_all(&dscode_dir);
             let _ = std::fs::create_dir_all(&local_share);
-            bwrap.args(&["--bind", &dscode_dir, &dscode_dir]);
-            bwrap.args(&["--bind", &local_share, &local_share]);
+            bwrap.args(["--bind", &dscode_dir, &dscode_dir]);
+            bwrap.args(["--bind", &local_share, &local_share]);
         }
     }
 
@@ -122,7 +122,7 @@ fn apply_bubblewrap_sandbox(
         bwrap.arg("--unshare-net");
     }
 
-    bwrap.args(&["--unshare-pid", "--unshare-uts"]);
+    bwrap.args(["--unshare-pid", "--unshare-uts"]);
     bwrap.arg("--die-with-parent");
     bwrap.arg("--");
     bwrap.arg(program);

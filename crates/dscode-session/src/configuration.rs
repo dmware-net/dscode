@@ -86,10 +86,7 @@ impl ConfigurationStore {
             Some(path) => {
                 let mut current = &self.data;
                 for segment in path.split('.') {
-                    match current.get(segment) {
-                        Some(next) => current = next,
-                        None => return None,
-                    }
+                    current = current.get(segment)?;
                 }
                 Some(current)
             }

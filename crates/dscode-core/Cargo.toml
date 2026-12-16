@@ -18,7 +18,7 @@ serde_json = { workspace = true }
 directories = "5.0"
 tracing = { workspace = true }
 thiserror = { workspace = true }
-pyo3 = { version = "0.23", optional = true }
+pyo3 = { version = "0.30", optional = true }
 
 [features]
 default = []

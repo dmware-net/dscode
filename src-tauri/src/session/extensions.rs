@@ -841,14 +841,14 @@ fn parse_vsix_manifest_xml(xml: &str) -> Result<VsixManifestIdentity, String> {
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
-                let local_name = String::from_utf8_lossy(e.name().as_ref()).to_string();
+                let local_name = e.name().as_ref().to_string();
 
                 if current_name_matches(&local_name, "Identity") {
                     for attr_result in e.attributes() {
                         let attr = attr_result
                             .map_err(|e| format!("Failed to parse XML attribute: {}", e))?;
-                        let key = String::from_utf8_lossy(attr.key.as_ref()).to_string();
-                        let value = String::from_utf8_lossy(&attr.value).to_string();
+                        let key = attr.key.as_ref().to_string();
+                        let value = attr.value.to_string();
                         match key.as_str() {
                             "Id" => id = Some(value),
                             "Version" => version = Some(value),

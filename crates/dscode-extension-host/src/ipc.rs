@@ -1,3 +1,6 @@
+// The IPC framing is only used by the Unix-socket transport.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;

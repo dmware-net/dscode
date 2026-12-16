@@ -382,7 +382,7 @@ pub async fn git_push(repo_path: String) -> Result<String, String> {
         let head = repo.head().map_err(GitError::from)?;
         let branch_name = head
             .shorthand()
-            .ok_or_else(|| GitError::OperationFailed("Failed to get branch name".to_string()))?
+            .map_err(|_| GitError::OperationFailed("Failed to get branch name".to_string()))?
             .to_string();
 
         let mut remote = repo.find_remote("origin").map_err(GitError::from)?;
@@ -470,7 +470,7 @@ pub async fn git_list_branches(repo_path: String) -> Result<Vec<GitBranch>, Stri
         let repo = Repository::discover(path).map_err(GitError::from)?;
 
         let mut branches = Vec::new();
-        let current_branch = repo.head().ok().and_then(|h| h.shorthand().map(String::from));
+        let current_branch = repo.head().ok().and_then(|h| h.shorthand().ok().map(String::from));
 
         for branch in repo.branches(None).map_err(GitError::from)? {
             let (branch, branch_type) = branch.map_err(GitError::from)?;
@@ -526,11 +526,10 @@ pub async fn git_checkout_branch(repo_path: String, branch_name: String) -> Resu
         repo.checkout_tree(&object, None).map_err(GitError::from)?;
 
         match reference {
-            Some(gref) => {
-                repo.set_head(gref.name().ok_or_else(|| {
+            Some(gref) => repo
+                .set_head(gref.name().map_err(|_| {
                     GitError::OperationFailed("Invalid reference name".to_string())
-                })?)
-            }
+                })?),
             None => repo.set_head_detached(object.id()),
         }
         .map_err(GitError::from)?;

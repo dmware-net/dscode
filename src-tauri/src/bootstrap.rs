@@ -32,7 +32,7 @@ pub fn configure_builder(
         .plugin(tauri_plugin_dialog::init())
         .manage(FileWatcherState::new())
         .manage(ResourceMonitor::new())
-        .manage(tokio::sync::Mutex::new(lsp_manager))
+        .manage(Arc::new(tokio::sync::Mutex::new(lsp_manager)))
         .setup(setup_app)
 }
 
@@ -65,7 +65,7 @@ fn setup_app(app: &mut tauri::App<Wry>) -> SetupResult {
                 let sm = sm.clone();
                 tauri::async_runtime::spawn(async move {
                     info!("[App] Main window destroyed, shutting down session");
-                    if let Err(e) = sm.shutdown().await {
+                    if let Err(e) = sm.read().await.shutdown().await {
                         error!("[App] Session shutdown error: {e}");
                     }
                 });
@@ -73,7 +73,7 @@ fn setup_app(app: &mut tauri::App<Wry>) -> SetupResult {
         });
     }
 
-    let lsp_manager = app.state::<tokio::sync::Mutex<LspManager>>().inner().clone();
+    let lsp_manager = app.state::<Arc<tokio::sync::Mutex<LspManager>>>().inner().clone();
     register_defaults_async(lsp_manager);
 
     Ok(())

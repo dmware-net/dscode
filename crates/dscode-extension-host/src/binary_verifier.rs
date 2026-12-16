@@ -57,10 +57,7 @@ fn load_allowed_hashes(hashes_path: &Path) -> Result<Vec<String>, String> {
         .map_err(|e| format!("Invalid hashes file {:?}: {}", hashes_path, e))?;
 
     if hashes.is_empty() {
-        return Err(format!(
-            "Hashes file {:?} contains no entries",
-            hashes_path
-        ));
+        return Err(format!("Hashes file {:?} contains no entries", hashes_path));
     }
 
     Ok(hashes)
@@ -116,8 +113,7 @@ pub fn verify_binary(binary_path: &Path) -> Result<(), String> {
 
 /// Compute the SHA256 hash of a file.
 fn compute_file_hash(path: &Path) -> Result<String, String> {
-    let data =
-        fs::read(path).map_err(|e| format!("Failed to read binary {:?}: {}", path, e))?;
+    let data = fs::read(path).map_err(|e| format!("Failed to read binary {:?}: {}", path, e))?;
 
     let mut hasher = Sha256::new();
     hasher.update(&data);

@@ -49,8 +49,7 @@ impl PyAppDirectories {
     /// Resolve directories from user configuration and environment overrides.
     #[new]
     fn new() -> PyResult<Self> {
-        let dirs =
-            AppDirectories::resolve().map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
+        let dirs = AppDirectories::resolve().map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
         Ok(Self { inner: dirs })
     }
 

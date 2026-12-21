@@ -38,7 +38,15 @@ download_and_extract() {
         filename="node-v${NODE_VERSION}-${os}-${arch}.zip"
         url="https://nodejs.org/dist/v${NODE_VERSION}/${filename}"
         curl -fsSL "$url" -o "$tmp_dir/$filename"
-        unzip -q "$tmp_dir/$filename" -d "$tmp_dir"
+        # Windows runners no longer ship unzip in Git Bash; fall back to 7-Zip
+        # or the bsdtar that comes with Windows (which reads .zip files).
+        if command -v unzip >/dev/null 2>&1; then
+            unzip -q "$tmp_dir/$filename" -d "$tmp_dir"
+        elif command -v 7z >/dev/null 2>&1; then
+            7z x -y -o"$tmp_dir" "$tmp_dir/$filename" >/dev/null
+        else
+            /c/Windows/System32/tar.exe -xf "$tmp_dir/$filename" -C "$tmp_dir"
+        fi
         local extracted_dir="$tmp_dir/node-v${NODE_VERSION}-${os}-${arch}"
         cp "$extracted_dir/node.exe" "$target_dir/node.exe"
     else

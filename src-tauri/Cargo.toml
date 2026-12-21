@@ -36,7 +36,7 @@ dscode-terminal = { path = "../crates/dscode-terminal", version = "0.3.0", featu
 dscode-session = { path = "../crates/dscode-session", version = "0.3.0", features = ["tauri"] }
 
 # Git
-git2 = "0.18"
+git2 = "0.21"
 
 # File watching
 notify = "6.1"
@@ -70,10 +70,10 @@ chrono = { version = "0.4", features = ["serde"] }
 sysinfo = "0.30"
 
 # Extension management
-zip = "2.1"
+zip = "9"
 sha2 = "0.10"
-quick-xml = "0.31"
-reqwest = { version = "0.11", features = ["json", "blocking"] }
+quick-xml = "0.42"
+reqwest = { version = "0.12", features = ["json", "blocking"] }
 tempfile = "3.8"
 once_cell = "1"
 

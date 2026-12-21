@@ -5,6 +5,76 @@ All notable changes to DSCode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- The npm binary wrapper package is now `dscode-app` (moved to `packages/npm`).
+- README refreshed for the dmware-net organisation, plus UI fixes.
+
+### Fixed
+
+- Rust snippets in the README and library guide now compile (#35).
+- Formatting in the LSP integration guide (#19).
+
+### Added
+
+- Documentation page on network access and data handling (#34).
+
+## [0.3.0] - 2026-05-10
+
+### Added
+
+- `dscode-app` wrapper packages for npm and PyPI that download the native app from GitHub Releases.
+- Portable archives on each release (macOS `.tar.gz`, Windows `.zip`, Linux AppImage) and build provenance attestations.
+
+### Changed
+
+- macOS release builds target Apple Silicon only.
+
+### Fixed
+
+- A Windows test race and the Python wheel build feature configuration.
+
+## [0.2.3] - 2026-04-24
+
+### Fixed
+
+- Intel macOS release builds.
+
+## [0.2.2] - 2026-04-24
+
+### Fixed
+
+- macOS builds are ad-hoc signed, which avoids Gatekeeper "damaged" errors on Apple Silicon.
+- OpenSSL build for Intel macOS.
+
+## [0.2.1] - 2026-04-23
+
+### Changed
+
+- README and package descriptions reworded around a fully hackable VS Code alternative.
+
+### Fixed
+
+- Windows builds (jemalloc disabled on Windows) and build fixes across all platforms.
+
+## [0.2.0] - 2026-04-23
+
+### Added
+
+- Splash screen and a working Git panel.
+- WebAssembly and NNG integration.
+
+### Changed
+
+- Reworked architecture and abstractions, and updated packaging.
+- The root `Cargo.lock` is tracked for reproducible builds.
+
+### Fixed
+
+- Opening a folder.
+
 ## [0.1.0] - 2025-04-16
 
 ### Added
@@ -57,3 +127,10 @@ DSCode follows Semantic Versioning. As a `0.x` project:
 ## Migration Notes
 
 This is the initial release — no prior versions exist to migrate from.
+
+[Unreleased]: https://github.com/dmware-net/dscode/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/dmware-net/dscode/compare/v0.2.3...v0.3.0
+[0.2.3]: https://github.com/dmware-net/dscode/compare/v0.2.2...v0.2.3
+[0.2.2]: https://github.com/dmware-net/dscode/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/dmware-net/dscode/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/dmware-net/dscode/releases/tag/v0.2.0

@@ -10,7 +10,14 @@ export class Position {
   constructor(
     public readonly line: number,
     public readonly character: number
-  ) {}
+  ) {
+    if (line < 0) {
+      throw new Error('Illegal argument: line must be non-negative');
+    }
+    if (character < 0) {
+      throw new Error('Illegal argument: character must be non-negative');
+    }
+  }
 
   isEqual(other: Position): boolean {
     return this.line === other.line && this.character === other.character;
@@ -84,15 +91,22 @@ export class Range {
     endLine?: number,
     endCharacter?: number
   ) {
+    let start: Position;
+    let end: Position;
     if (startOrStartLine instanceof Position && endOrStartCharacter instanceof Position) {
-      this.start = startOrStartLine;
-      this.end = endOrStartCharacter;
+      start = startOrStartLine;
+      end = endOrStartCharacter;
     } else if (typeof startOrStartLine === 'number' && typeof endOrStartCharacter === 'number') {
-      this.start = new Position(startOrStartLine, endOrStartCharacter);
-      this.end = new Position(endLine!, endCharacter!);
+      start = new Position(startOrStartLine, endOrStartCharacter);
+      end = new Position(endLine!, endCharacter!);
     } else {
       throw new Error('Invalid Range constructor arguments');
     }
+    if (start.isAfter(end)) {
+      [start, end] = [end, start];
+    }
+    this.start = start;
+    this.end = end;
   }
 
   isEmpty(): boolean {

@@ -15,7 +15,7 @@ DSCode is a Tauri application: a Rust backend plus a system webview. The backend
 |---|---|---|---|---|
 | 1 | `marketplace.visualstudio.com` — `POST /_apis/public/gallery/extensionquery` | A marketplace search in the Extensions view, or installing an extension from the marketplace | The search text, or `<publisher>.<extension>`, plus page number/size and API version in the `Accept` header. No account, token, cookie or device identifier. | No in-app switch. Avoid the marketplace (install a `.vsix` from disk instead) and block the host at your firewall or proxy. |
 | 2 | `<publisher>.gallerycdn.vsassets.io` — `GET .../*.vsix` | The same install action, once the API has answered with a download URL | A plain HTTPS GET for the extension package. The request sets a `User-Agent` string that impersonates VS Code (`marketplace/mod.rs:349`). | Same as #1. The hostname is per-publisher, so allow `*.gallerycdn.vsassets.io` or block the extension download path at the proxy. |
-| 3 | `<publisher>.gallerycdn.vsassets.io` — icon images | Gallery result rendering | Nothing: the webview is not permitted to load remote images, so no request is made. See [Extension icons](#extension-icons). | Not applicable — already blocked by CSP. |
+| 3 | `<publisher>.gallerycdn.vsassets.io` — icon images | Gallery result rendering | HTTPS image request for the extension icon without a referrer. See [Extension icons](#extension-icons). | Block the CDN or avoid Marketplace searches. |
 | 4 | Tauri updater endpoint | — | Nothing. The updater is configured inactive and no endpoint is set. | Already off. See [Updates](#updates). |
 | 5 | Any host an **extension** chooses | The extension's own code, running in the Node.js extension host | Whatever the extension sends. DSCode does not proxy, inspect or restrict it on macOS or Windows. | Not possible from inside DSCode on macOS/Windows; block the process at the OS level. See [Extension traffic](#extension-traffic). |
 | 6 | Any host a **language server** or **debug adapter** chooses | A server process started by the user's configuration | Whatever that process sends. | Not possible from inside DSCode; configure the server or block it at the OS level. |
@@ -64,7 +64,7 @@ If a reviewer needs DSCode to make no marketplace connections at all, the suppor
 
 ### Extension icons
 
-Gallery results carry an icon URL from the same CDN, and the gallery renders it as `<img src={ext.icon_url}>` (`src/components/ExtensionGallery.svelte:201`). The webview CSP (`src-tauri/tauri.conf.json:61`) restricts `img-src` to `'self' asset: data: https://asset.localhost`, which does not include remote HTTPS origins, so the webview cannot load these images and no request is made. If that CSP is ever widened, icons become a third outbound connection to `*.gallerycdn.vsassets.io` and this page must be updated with it.
+The gallery loads icons lazily over HTTPS from `*.gallerycdn.vsassets.io`. The image URL identifies the publisher, extension and version. The Installed tab reads icons from local packages and works offline. Missing or blocked images fall back to initials.
 
 ## Updates
 
@@ -155,7 +155,7 @@ For a deployment that keeps the marketplace and nothing else:
 | Allow | Port | Reason |
 |---|---|---|
 | `marketplace.visualstudio.com` | 443 | Marketplace search and metadata |
-| `*.gallerycdn.vsassets.io` | 443 | `.vsix` downloads (and icons, if the CSP is ever widened) |
+| `*.gallerycdn.vsassets.io` | 443 | `.vsix` downloads and Marketplace icons |
 | your proxy host | as configured | If `HTTPS_PROXY`/`ALL_PROXY` is set |
 
 Everything else can be denied for the DSCode process itself. Extensions and language servers need whatever their own functionality requires, which is a decision for whoever approves those extensions.

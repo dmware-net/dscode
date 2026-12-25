@@ -45,17 +45,17 @@ export const sessionCommands = {
   },
   loadExtension(extensionId: string) {
     return invoke<void>(TauriCommandName.sessionLoadExtension, {
-      extension_id: extensionId,
+      extensionId,
     });
   },
   unloadExtension(extensionId: string) {
     return invoke<void>(TauriCommandName.sessionUnloadExtension, {
-      extension_id: extensionId,
+      extensionId,
     });
   },
   deleteExtension(extensionId: string) {
     return invoke<void>(TauriCommandName.sessionDeleteExtension, {
-      extension_id: extensionId,
+      extensionId,
     });
   },
   addWorkspaceFolder(path: string) {
@@ -86,7 +86,7 @@ export const extensionCommands = {
   },
   uninstall(extensionId: string) {
     return invoke<void>(TauriCommandName.uninstallExtension, {
-      extension_id: extensionId,
+      extensionId,
     });
   },
   executeCommand<T = unknown>(command: string, args: any[] = []) {

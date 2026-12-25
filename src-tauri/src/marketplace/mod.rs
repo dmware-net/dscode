@@ -88,7 +88,45 @@ struct MarketplacePublisher {
 #[derive(Debug, Deserialize)]
 struct MarketplaceVersion {
     version: String,
+    #[serde(rename = "targetPlatform")]
+    target_platform: Option<String>,
     files: Vec<MarketplaceFile>,
+}
+
+fn native_target() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => "win32-x64",
+        ("windows", "aarch64") => "win32-arm64",
+        ("windows", "x86") => "win32-ia32",
+        ("macos", "x86_64") => "darwin-x64",
+        ("macos", "aarch64") => "darwin-arm64",
+        ("linux", "x86_64") if cfg!(target_env = "musl") => "alpine-x64",
+        ("linux", "aarch64") if cfg!(target_env = "musl") => "alpine-arm64",
+        ("linux", "x86_64") => "linux-x64",
+        ("linux", "aarch64") => "linux-arm64",
+        ("linux", "arm") => "linux-armhf",
+        _ => "universal",
+    }
+}
+
+fn compatible<'a>(
+    versions: &'a [MarketplaceVersion], requested: Option<&str>,
+) -> Option<&'a MarketplaceVersion> {
+    let mut fallback = None;
+    for v in versions {
+        if requested.is_some_and(|s| s != v.version) {
+            continue;
+        }
+        if fallback.is_some_and(|first: &MarketplaceVersion| first.version != v.version) {
+            break;
+        }
+        match v.target_platform.as_deref() {
+            Some(platform) if platform == native_target() => return Some(v),
+            None | Some("universal" | "" | "undefined") => fallback = Some(v),
+            _ => continue,
+        }
+    }
+    fallback
 }
 
 #[derive(Debug, Deserialize)]
@@ -146,7 +184,7 @@ pub async fn search_marketplace(
 
     if let Some(result) = marketplace_response.results.first() {
         for ext_raw in &result.extensions {
-            if let Some(version) = ext_raw.versions.first() {
+            if let Some(version) = compatible(&ext_raw.versions, None) {
                 // Get icon URL
                 let icon_url = version
                     .files
@@ -243,7 +281,8 @@ pub async fn get_extension_details(
 
     let ext_raw = result.extensions.first().ok_or("Extension not found")?;
 
-    let version = ext_raw.versions.first().ok_or("No versions found")?;
+    let version = compatible(&ext_raw.versions, None)
+        .ok_or_else(|| format!("No compatible package for {publisher}.{extension_name} on {}", native_target()))?;
 
     // Get icon URL
     let icon_url = version
@@ -332,14 +371,16 @@ pub async fn download_extension(
         .results
         .first()
         .and_then(|r| r.extensions.first())
-        .and_then(|ext| ext.versions.first())
+        .filter(|ext| ext.publisher.publisher_name.eq_ignore_ascii_case(&publisher)
+            && ext.extension_name.eq_ignore_ascii_case(&extension_name))
+        .and_then(|ext| compatible(&ext.versions, Some(&version)))
         .and_then(|v| {
             v.files
                 .iter()
                 .find(|f| f.asset_type == "Microsoft.VisualStudio.Services.VSIXPackage")
                 .map(|f| f.source.clone())
         })
-        .ok_or("Could not find VSIX download URL in marketplace response")?;
+        .ok_or_else(|| format!("No {publisher}.{extension_name} {version} package for {}. Search again to refresh available versions.", native_target()))?;
 
     info!("[Marketplace] Downloading from: {}", download_url);
 
@@ -420,4 +461,23 @@ pub async fn download_extension(
     let _ = temp_dir.keep();
 
     Ok(vsix_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_the_requested_native_package_or_universal_only() {
+        let versions: Vec<MarketplaceVersion> = serde_json::from_value(serde_json::json!([
+            {"version":"1","targetPlatform":"web","files":[]},
+            {"version":"1","files":[]},
+            {"version":"1","targetPlatform":native_target(),"files":[]},
+            {"version":"2","targetPlatform":native_target(),"files":[]}
+        ])).unwrap();
+        assert_eq!(compatible(&versions, Some("1")).unwrap().target_platform.as_deref(), Some(native_target()));
+        assert!(compatible(&versions[..2], Some("1")).unwrap().target_platform.is_none());
+        assert!(compatible(&versions[..1], None).is_none());
+        assert!(compatible(&versions, Some("3")).is_none());
+    }
 }

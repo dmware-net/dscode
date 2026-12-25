@@ -257,6 +257,26 @@ pub struct IconDefinition {
 }
 
 impl ExtensionContributes {
+    pub fn palette_when(&self, id: &str) -> Option<String> {
+        let enabled = self.commands.iter().find(|cmd| cmd.command == id)
+            .and_then(|cmd| cmd.enablement.clone()).filter(|s| !s.trim().is_empty());
+        let mut conditions = Vec::new();
+        for item in self.menus.get("commandPalette").into_iter().flatten().filter(|item| item.command == id) {
+            let Some(condition) = item.when.as_deref().filter(|s| !s.trim().is_empty()) else {
+                return enabled;
+            };
+            conditions.push(condition);
+        }
+        if conditions.is_empty() {
+            return enabled;
+        }
+        let visible = conditions.join(" || ");
+        Some(match enabled {
+            Some(condition) => format!("({condition}) && ({visible})"),
+            None => visible,
+        })
+    }
+
     pub fn from_json(value: &Value) -> Self {
         if value.is_null() {
             return Self::default();
@@ -268,6 +288,15 @@ impl ExtensionContributes {
         if let Some(fields) = value.as_object() {
             for (name, field) in fields {
                 let mut field = field.clone();
+                if name == "menus" {
+                    if let Some(menus) = field.as_object_mut() {
+                        for menu in menus.values_mut() {
+                            if let Some(items) = menu.as_array_mut() {
+                                items.retain(|item| serde_json::from_value::<MenuItemContribution>(item.clone()).is_ok());
+                            }
+                        }
+                    }
+                }
                 if name == "commands" {
                     if let Some(items) = field.as_array_mut() {
                         for item in items.iter_mut() {

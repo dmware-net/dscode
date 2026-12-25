@@ -69,27 +69,9 @@ impl SessionManager {
     pub(super) async fn scan_extensions(&self) -> Result<(), String> {
         info!("Scanning extensions directory...");
 
-        if !self.app_dirs.extensions_dir.exists() {
-            std::fs::create_dir_all(&self.app_dirs.extensions_dir)
-                .map_err(|e| format!("Failed to create extensions directory: {}", e))?;
-        }
-
-        let entries = std::fs::read_dir(&self.app_dirs.extensions_dir)
-            .map_err(|e| format!("Failed to read extensions directory: {}", e))?;
-
-        let mut extensions = Vec::new();
-
-        for entry in entries {
-            let entry = entry.map_err(|e| format!("Failed to read directory entry: {}", e))?;
-            let path = entry.path();
-
-            if path.is_dir() {
-                match self.read_extension_manifest(&path) {
-                    Ok(info) => extensions.push(info),
-                    Err(e) => warn!("Failed to read extension manifest at {:?}: {}", path, e),
-                }
-            }
-        }
+        let root = self.app_dirs.extensions_dir.clone();
+        let mut extensions = tokio::task::spawn_blocking(move || Self::scan_manifests(&root))
+            .await.map_err(|e| e.to_string())??;
 
         {
             let mut state = self.state.write().await;
@@ -99,8 +81,42 @@ impl SessionManager {
             state.installed_extensions = extensions.clone();
         }
 
+        self.register_manifest_commands(&extensions)?;
+        self.rebuild_command_index(&extensions).await;
+        self.publish_command_list().await;
+
+        info!("Found {} installed extensions", extensions.len());
+
+        self.emit_event(SessionEvent::ExtensionsChanged { extensions });
+
+        Ok(())
+    }
+
+    fn scan_manifests(root: &Path) -> Result<Vec<ExtensionInfo>, String> {
+        fs::create_dir_all(root).map_err(|e| format!("Failed to create extensions directory: {e}"))?;
+        let entries = std::fs::read_dir(root)
+            .map_err(|e| format!("Failed to read extensions directory: {}", e))?;
+
+        let mut extensions = Vec::new();
+
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("Failed to read directory entry: {}", e))?;
+            let path = entry.path();
+
+            if path.is_dir() {
+                match Self::read_extension_manifest(&path) {
+                    Ok(info) => extensions.push(info),
+                    Err(e) => warn!("Failed to read extension manifest at {:?}: {}", path, e),
+                }
+            }
+        }
+
+        Ok(extensions)
+    }
+
+    fn register_manifest_commands(&self, extensions: &[ExtensionInfo]) -> Result<(), String> {
         if let Some(registry) = self.app_handle.try_state::<CommandRegistry>() {
-            for ext in &extensions {
+            for ext in extensions {
                 for id in &ext.commands {
                     if registry.get_command(id).is_some_and(|cmd| cmd.owner != ext.id) {
                         continue;
@@ -111,20 +127,13 @@ impl SessionManager {
                         id: id.clone(),
                         owner: ext.id.clone(),
                         label: command.map(|cmd| cmd.title.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| id.clone()),
-                        category: command.and_then(|cmd| cmd.category.clone()).or_else(|| Some(ext.name.clone())),
-                        when: command.and_then(|cmd| cmd.enablement.clone()),
+                        category: command.and_then(|cmd| cmd.category.clone()).filter(|s| !s.is_empty()),
+                        when: ext.contributes.as_ref().and_then(|c| c.palette_when(id)),
                         keybinding: None,
                     })?;
                 }
             }
         }
-
-        self.rebuild_command_index(&extensions).await;
-        self.publish_command_list().await;
-
-        info!("Found {} installed extensions", extensions.len());
-
-        self.emit_event(SessionEvent::ExtensionsChanged { extensions });
 
         Ok(())
     }
@@ -238,14 +247,8 @@ impl SessionManager {
         Ok(())
     }
 
-    fn read_extension_manifest(&self, extension_path: &Path) -> Result<ExtensionInfo, String> {
-        let manifest_path = extension_path.join("package.json");
-
-        let content = std::fs::read_to_string(&manifest_path)
-            .map_err(|e| format!("Failed to read manifest: {}", e))?;
-
-        let manifest: serde_json::Value = serde_json::from_str(&content)
-            .map_err(|e| format!("Failed to parse manifest: {}", e))?;
+    fn read_extension_manifest(extension_path: &Path) -> Result<ExtensionInfo, String> {
+        let manifest = localized_manifest(extension_path)?;
 
         let name = manifest
             .get("name")
@@ -1240,10 +1243,73 @@ fn read_existing_extension_version(path: &Path) -> Option<Version> {
 }
 
 fn read_extension_manifest_from_disk(path: &Path) -> Result<ExtensionManifest, String> {
-    let manifest_path = path.join("package.json");
-    let contents =
-        fs::read_to_string(manifest_path).map_err(|e| format!("Failed to read manifest: {}", e))?;
-    serde_json::from_str(&contents).map_err(|e| format!("Failed to parse manifest: {}", e))
+    serde_json::from_value(localized_manifest(path)?).map_err(|e| format!("Failed to parse manifest: {}", e))
+}
+
+fn localized_manifest(path: &Path) -> Result<serde_json::Value, String> {
+    use dscode_extension_host::PathValidator;
+    use serde_json::Value;
+    let mut validator = PathValidator::new();
+    validator.set_extensions_dir(path.canonicalize().map_err(|e| e.to_string())?);
+    let read_json = |name: &str| -> Result<Value, String> {
+        let file = validator.validate_file_path(path.join(name).to_str().ok_or("Invalid extension path")?)?;
+        let text = fs::read_to_string(file).map_err(|e| format!("Failed to read {name}: {e}"))?;
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("Invalid {name}: {e}"))
+    };
+    let mut manifest = read_json("package.json")?;
+    let mut translations = None;
+    let mut resolve = |field: &mut Value| {
+        let Some(key) = field.as_str().and_then(|s| s.strip_prefix('%')).and_then(|s| s.strip_suffix('%')) else {
+            return;
+        };
+        let table = translations.get_or_insert_with(|| read_json("package.nls.json").unwrap_or(Value::Null));
+        let entry = &table[key];
+        let label = entry.as_str().or_else(|| entry["message"].as_str()).unwrap_or_default();
+        *field = Value::String(label.trim().to_owned());
+    };
+    for name in ["displayName", "description"] {
+        if let Some(field) = manifest.get_mut(name) {
+            resolve(field);
+        }
+    }
+    if let Some(commands) = manifest.pointer_mut("/contributes/commands").and_then(Value::as_array_mut) {
+        for command in commands {
+            for name in ["title", "category"] {
+                if let Some(field) = command.get_mut(name) {
+                    resolve(field);
+                }
+            }
+        }
+    }
+    Ok(manifest)
+}
+
+#[test]
+fn resolves_extension_labels_and_keeps_command_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = json!({
+        "publisher":"sample", "name":"example", "version":"1.0.0",
+        "contributes":{"commands":[
+            {"command":"example.run", "title":"%run.title%", "category":"%category%"},
+            {"command":"example.literal", "title":"Zoom 100%"},
+            {"command":"example.missing", "title":"%missing%"}
+        ], "menus":{"commandPalette":[{"command":"example.run","when":"false"}]}}
+    });
+    fs::write(dir.path().join("package.json"), manifest.to_string()).unwrap();
+    fs::write(dir.path().join("package.nls.json"),
+        r#"{"run.title":{"message":"Run File","comment":["verb"]},"category":"Python"}"#).unwrap();
+    let ext = SessionManager::read_extension_manifest(dir.path()).unwrap();
+    let c = ext.contributes.unwrap();
+    assert_eq!(c.commands[0].command, "example.run");
+    assert_eq!(c.commands[0].title, "Run File");
+    assert_eq!(c.commands[0].category.as_deref(), Some("Python"));
+    assert_eq!(c.commands[1].title, "Zoom 100%");
+    assert!(c.commands[2].title.is_empty());
+    assert_eq!(c.palette_when("example.run").as_deref(), Some("false"));
+    fs::write(dir.path().join("package.nls.json"), "{").unwrap();
+    let c = SessionManager::scan_extension_dir(dir.path()).unwrap().contributes.unwrap();
+    assert!(c.commands[0].title.is_empty());
+    assert_eq!(c.commands[1].title, "Zoom 100%");
 }
 
 fn extract_repository_url(value: &serde_json::Value) -> Option<String> {

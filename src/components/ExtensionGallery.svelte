@@ -18,6 +18,8 @@
   }
 
   interface InstalledExtension {
+    icon_url?: string;
+    display_name?: string;
     id: string;
     name: string;
     version: string;
@@ -34,6 +36,9 @@
   let loading = false;
   let error: string | null = null;
   let installingExt: string | null = null;
+  let failedIcons = new Set<string>();
+  let notice = '';
+  $: installedIds = new Set(installedExtensions.map(ext => ext.id.toLowerCase()));
   let togglingExt: string | null = null;
 
   let uninstallingExt: string | null = null;
@@ -43,9 +48,11 @@
   }
 
   async function searchMarketplace() {
-    if (!searchQuery.trim()) return;
+    if (!searchQuery.trim() || loading) return;
 
     loading = true;
+    failedIcons = new Set();
+    notice = '';
     error = null;
 
     try {
@@ -67,9 +74,9 @@
     }
 
     try {
-      const state = await sessionCommands.getState<{ activeExtensions: { id: string }[] }>();
+      const state = await sessionCommands.getState<{ active_extensions: { id: string }[] }>();
       activeExtensionIds = new Set(
-        (state.activeExtensions || []).map((ext: { id: string }) => ext.id)
+        (state.active_extensions || []).map(ext => ext.id)
       );
     } catch {
       activeExtensionIds = new Set();
@@ -96,15 +103,21 @@
   }
 
   async function installExtension(ext: MarketplaceExtension) {
+    if (installingExt) return;
     const extId = `${ext.publisher}.${ext.name}`;
+    const reinstall = installedIds.has(extId.toLowerCase());
     installingExt = extId;
+    error = null;
+    notice = `Installing ${ext.display_name} and its dependencies…`;
 
     try {
       await extensionCommands.installFromMarketplace(ext.publisher, ext.name, ext.version);
 
       await loadInstalledExtensions();
-      error = null;
+      notice = `${ext.display_name} v${ext.version} installed.${reinstall ? ' Restart DSCode to load the replacement.' : ''}`;
     } catch (e) {
+      notice = '';
+      await loadInstalledExtensions();
       error = `Install failed: ${e}`;
       console.error(error);
     } finally {
@@ -113,6 +126,7 @@
   }
 
   async function uninstallExtension(extensionId: string) {
+    notice = '';
     uninstallingExt = extensionId;
     try {
       await extensionCommands.uninstall(extensionId);
@@ -126,9 +140,9 @@
     }
   }
 
-  function isInstalled(ext: MarketplaceExtension): boolean {
-    const extId = `${ext.publisher}.${ext.name}`;
-    return installedExtensions.some((installed) => installed.id === extId);
+  function iconFailed(url?: string | null) {
+    if (!url) return;
+    failedIcons = new Set([...failedIcons, url]);
   }
 
   function formatNumber(num: number): string {
@@ -176,7 +190,9 @@
       </div>
 
       {#if error}
-        <div class="error-banner">{error}</div>
+        <div class="error-banner" role="alert">{error}</div>
+      {:else if notice}
+        <div class="notice" role="status">{notice}</div>
       {/if}
 
       <!-- Marketplace Tab -->
@@ -197,8 +213,8 @@
         <div class="extensions-grid">
           {#each marketplaceExtensions as ext (ext.publisher + '.' + ext.name)}
             <div class="extension-card">
-              {#if ext.icon_url}
-                <img src={ext.icon_url} alt={ext.display_name} class="ext-icon" />
+              {#if ext.icon_url && !failedIcons.has(ext.icon_url)}
+                <img src={ext.icon_url} alt="" class="ext-icon" referrerpolicy="no-referrer" loading="lazy" on:error={() => iconFailed(ext.icon_url)} />
               {:else}
                 <div class="ext-icon-placeholder">{ext.display_name[0]}</div>
               {/if}
@@ -220,12 +236,13 @@
                 </div>
 
                 <div class="ext-actions">
-                  {#if isInstalled(ext)}
-                    <button class="btn-installed" disabled>Installed</button>
-                  {:else if installingExt === `${ext.publisher}.${ext.name}`}
+                  {#if installingExt === `${ext.publisher}.${ext.name}`}
                     <button class="btn-installing" disabled>Installing...</button>
+                  {:else if installedIds.has(`${ext.publisher}.${ext.name}`.toLowerCase())}
+                    <button class="btn-installed" disabled>Installed</button>
+                    <button class="btn-install" disabled={!!installingExt} on:click={() => installExtension(ext)}>Reinstall</button>
                   {:else}
-                    <button class="btn-install" on:click={() => installExtension(ext)}>
+                    <button class="btn-install" disabled={!!installingExt} on:click={() => installExtension(ext)}>
                       <Download size={16} />
                       Install
                     </button>
@@ -256,15 +273,20 @@
         <div class="extensions-list">
           {#each installedExtensions as ext (ext.id)}
             <div class="installed-extension">
+              {#if ext.icon_url && !failedIcons.has(ext.icon_url)}
+                <img src={ext.icon_url} alt="" class="ext-icon" loading="lazy" on:error={() => iconFailed(ext.icon_url)} />
+              {:else}
+                <div class="ext-icon-placeholder">{ext.name[0].toUpperCase()}</div>
+              {/if}
               <div class="ext-info">
-                <h3>{ext.name}</h3>
+                <h3>{ext.display_name || ext.name}</h3>
                 <p class="ext-id">{ext.id}</p>
                 <p class="ext-description">{ext.description || 'No description'}</p>
                 <span class="ext-version">v{ext.version}</span>
                 {#if activeExtensionIds.has(ext.id)}
                   <span class="ext-status active">Active</span>
                 {:else}
-                  <span class="ext-status inactive">Inactive</span>
+                  <span class="ext-status inactive">Installed</span>
                 {/if}
               </div>
 
@@ -273,23 +295,23 @@
                   class="btn-toggle"
                   class:enabled={activeExtensionIds.has(ext.id)}
                   on:click={() => toggleExtension(ext.id)}
-                  disabled={togglingExt === ext.id}
-                  title={activeExtensionIds.has(ext.id) ? 'Disable' : 'Enable'}
+                  disabled={!!togglingExt || !!installingExt || !!uninstallingExt}
+                  title={activeExtensionIds.has(ext.id) ? 'Deactivate' : 'Activate'}
                 >
                   {#if togglingExt === ext.id}
                     <span class="btn-spinner"></span>
                   {:else if activeExtensionIds.has(ext.id)}
                     <PowerOff size={16} />
-                    Disable
+                    Deactivate
                   {:else}
                     <Power size={16} />
-                    Enable
+                    Activate
                   {/if}
                 </button>
                 <button
                   class="btn-uninstall"
                   on:click={() => uninstallExtension(ext.id)}
-                  disabled={uninstallingExt === ext.id}
+                  disabled={!!togglingExt || !!installingExt || !!uninstallingExt}
                 >
                   {#if uninstallingExt === ext.id}
                     <span class="btn-spinner"></span>
@@ -437,6 +459,7 @@
   }
 
   .ext-icon {
+    object-fit: contain;
     width: 48px;
     height: 48px;
     border-radius: 8px;
@@ -562,6 +585,7 @@
   }
 
   .installed-extension {
+    gap: 14px;
     background: var(--bg-primary);
     border: 1px solid var(--border-color);
     border-radius: 8px;
@@ -613,9 +637,12 @@
   }
 
   .ext-status.inactive {
-    background: var(--color-error-bg);
-    color: var(--color-error);
+    background: var(--color-bg-tertiary);
+    color: var(--color-text-secondary);
   }
+
+  .notice { padding:10px 16px; color:var(--highlight); background:var(--color-bg-tertiary); }
+  .ext-actions { flex-wrap:wrap; }
 
   .btn-spinner {
     display: inline-block;

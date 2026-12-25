@@ -1093,10 +1093,11 @@ dependencies = [
 
 [[package]]
 name = "dscode"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "dirs 5.0.1",
  "dscode-core",

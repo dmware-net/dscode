@@ -21,6 +21,7 @@ use zip::ZipArchive;
 struct ExtensionManifest {
     name: String,
     display_name: Option<String>,
+    icon: Option<String>,
     version: String,
     publisher: String,
     description: Option<String>,
@@ -38,6 +39,10 @@ struct ExtensionManifest {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct InstalledExtension {
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
     pub id: String,
     pub name: String,
     pub version: String,
@@ -833,6 +838,8 @@ impl SessionManager {
         dependencies.dedup();
 
         Ok(InstalledExtension {
+            icon_url: manifest.icon.as_deref().and_then(|icon| installed_icon(extension_path, icon)),
+            display_name: manifest.display_name,
             id: format!("{}.{}", manifest.publisher, manifest.name),
             name: manifest.name,
             version: manifest.version,
@@ -845,6 +852,42 @@ impl SessionManager {
             repository: manifest.repository.as_ref().and_then(extract_repository_url),
         })
     }
+}
+
+fn installed_icon(root: &Path, icon: &str) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use dscode_extension_host::PathValidator;
+
+    let mut validator = PathValidator::new();
+    validator.set_extensions_dir(root.canonicalize().ok()?);
+    let path = validator.validate_file_path(root.join(icon).to_str()?).ok()?;
+    let mime = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    };
+    let mut bytes = Vec::new();
+    fs::File::open(path).ok()?.take(524289).read_to_end(&mut bytes).ok()?;
+    if bytes.is_empty() || bytes.len() > 524288 {
+        return None;
+    }
+    Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
+#[test]
+fn installed_icons_are_bounded_and_local_to_the_extension() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("package");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("icon.png"), b"png").unwrap();
+    fs::write(root.path().join("other.png"), b"png").unwrap();
+    assert_eq!(installed_icon(&folder, "icon.png").as_deref(), Some("data:image/png;base64,cG5n"));
+    assert!(installed_icon(&folder, "../other.png").is_none());
+    fs::write(folder.join("icon.png"), vec![0; 524289]).unwrap();
+    assert!(installed_icon(&folder, "icon.png").is_none());
 }
 
 fn remove_dir_if_exists(path: &Path) -> Result<(), std::io::Error> {
@@ -1031,10 +1074,10 @@ fn install_vsix(vsix_path: String, extensions_root: PathBuf) -> Result<Installed
 
     let new_version = Version::parse(&manifest.version).unwrap_or_else(|_| Version::new(0, 0, 0));
     let extension_id = format!("{}.{}", manifest.publisher, manifest.name);
-    let install_path = extensions_root.join(&extension_id);
+    let destination = extensions_root.join(&extension_id);
 
-    if install_path.exists() {
-        if let Some(existing_version) = read_existing_extension_version(&install_path) {
+    if destination.exists() {
+        if let Some(existing_version) = read_existing_extension_version(&destination) {
             if existing_version > new_version {
                 return Err(format!(
                     "Installed version {} is newer than requested {} for {}",
@@ -1043,10 +1086,11 @@ fn install_vsix(vsix_path: String, extensions_root: PathBuf) -> Result<Installed
             }
         }
 
-        fs::remove_dir_all(&install_path)
-            .map_err(|e| format!("Failed to replace existing extension directory: {}", e))?;
     }
 
+    fs::create_dir_all(&extensions_root).map_err(|e| e.to_string())?;
+    let staging = tempfile::tempdir_in(&extensions_root).map_err(|e| e.to_string())?;
+    let install_path = staging.path().join("package");
     fs::create_dir_all(&install_path)
         .map_err(|e| format!("Failed to create extension directory: {}", e))?;
 
@@ -1142,6 +1186,19 @@ fn install_vsix(vsix_path: String, extensions_root: PathBuf) -> Result<Installed
         verify_vsix_manifest(&mut verify_archive, &install_path)?;
     }
 
+    let previous = staging.path().join("previous");
+    if destination.exists() {
+        fs::rename(&destination, &previous)
+            .map_err(|e| format!("Could not replace {extension_id}. Close any running extension tools and retry: {e}"))?;
+    }
+    if let Err(err) = fs::rename(&install_path, &destination) {
+        if previous.exists() && fs::rename(&previous, &destination).is_err() {
+            let backup = staging.keep().join("previous");
+            return Err(format!("Failed to install {extension_id}: {err}. Previous copy retained at {}", backup.display()));
+        }
+        return Err(format!("Failed to install {extension_id}: {err}"));
+    }
+
     let mut dependency_list = manifest.extension_dependencies.clone().unwrap_or_default();
     if let Some(pack) = manifest.extension_pack.clone() {
         dependency_list.extend(pack);
@@ -1158,12 +1215,14 @@ fn install_vsix(vsix_path: String, extensions_root: PathBuf) -> Result<Installed
     );
 
     Ok(InstalledExtension {
+        icon_url: None,
+        display_name: manifest.display_name,
         id: extension_id,
         name: manifest.name,
         version: manifest.version,
         publisher: manifest.publisher,
         description: manifest.description,
-        path: install_path.to_string_lossy().to_string(),
+        path: destination.to_string_lossy().to_string(),
         contributes: manifest.contributes.as_ref().map(ExtensionContributes::from_json),
         dependencies: dependency_list,
         categories,
@@ -1184,8 +1243,10 @@ fn validate_manifest(manifest: &ExtensionManifest) -> Result<(), String> {
         return Err("Extension publisher is required".to_string());
     }
 
-    if !manifest.name.chars().all(|c| c.is_lowercase() || c.is_numeric() || c == '-') {
-        return Err("Extension name must be lowercase alphanumeric with hyphens".to_string());
+    for part in [&manifest.publisher, &manifest.name] {
+        if !part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+            return Err("Invalid extension publisher or name".to_string());
+        }
     }
 
     if Version::parse(&manifest.version).is_err() {

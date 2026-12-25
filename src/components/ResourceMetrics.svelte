@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onDestroy } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { X } from 'lucide-svelte';
   import { Chart, registerables } from 'chart.js';
@@ -232,14 +232,6 @@
       close();
     }
   }
-
-  onMount(() => {
-    if (visible) {
-      initCharts();
-      fetchMetrics();
-      updateInterval = window.setInterval(fetchMetrics, 1000);
-    }
-  });
 
   onDestroy(() => {
     if (updateInterval) {

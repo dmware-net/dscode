@@ -38,7 +38,11 @@ download_and_extract() {
         filename="node-v${NODE_VERSION}-${os}-${arch}.zip"
         url="https://nodejs.org/dist/v${NODE_VERSION}/${filename}"
         curl -fsSL "$url" -o "$tmp_dir/$filename"
-        unzip -q "$tmp_dir/$filename" -d "$tmp_dir"
+        if command -v unzip &>/dev/null; then
+            unzip -q "$tmp_dir/$filename" -d "$tmp_dir"
+        else
+            "$(cygpath -u "$WINDIR")/System32/tar.exe" -xf "$tmp_dir/$filename" -C "$tmp_dir"
+        fi
         local extracted_dir="$tmp_dir/node-v${NODE_VERSION}-${os}-${arch}"
         cp "$extracted_dir/node.exe" "$target_dir/node.exe"
     else

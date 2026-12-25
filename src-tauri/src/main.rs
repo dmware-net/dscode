@@ -2,11 +2,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 // Configure memory allocator
-#[cfg(feature = "jemalloc")]
+#[cfg(all(feature = "jemalloc", not(windows)))]
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-#[cfg(all(feature = "mimalloc-allocator", not(feature = "jemalloc")))]
+#[cfg(all(feature = "mimalloc-allocator", any(windows, not(feature = "jemalloc"))))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -74,6 +74,7 @@ fn main() {
             get_debug_session,
             list_debug_sessions,
             start_debugging,
+            debug_inspect,
             pause_debugging,
             continue_debugging,
             stop_debugging,
@@ -91,6 +92,7 @@ fn main() {
             git_unstage_file,
             git_stage_all,
             git_get_diff,
+            git_diff_sources,
             git_push,
             git_pull,
             git_fetch,
@@ -120,6 +122,7 @@ fn main() {
             add_workspace_folder,
             remove_workspace_folder,
             editor_selection_changed,
+            active_editors_changed,
             editor_visible_ranges_changed,
             reconnect_extension_host,
             get_all_commands,
@@ -352,6 +355,7 @@ fn main() {
             clear_test_data,
             clear_all_test_results,
             invoke_hover_provider,
+            invoke_language_provider,
             invoke_definition_provider,
             invoke_references_provider,
             invoke_code_actions_provider,

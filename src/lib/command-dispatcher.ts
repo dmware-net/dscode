@@ -21,18 +21,11 @@ async function saveActiveFile() {
   const state = activeEditorState();
   const activeTab = state.tabs.find((tab) => tab.id === state.activeTabId);
 
-  if (!activeTab || !state.monacoInstance) {
-    return;
-  }
-
-  await systemCommands.writeFile(activeTab.path, state.monacoInstance.getValue());
-  editorStore.markClean(activeTab.path);
+  if (activeTab) await editorStore.saveFile(activeTab.path, systemCommands.writeFile);
 }
 
 async function saveAllFiles() {
-  await editorStore.saveAll(async (path, content) => {
-    await systemCommands.writeFile(path, content);
-  });
+  await editorStore.saveAll(systemCommands.writeFile);
 }
 
 function closeActiveFile() {
@@ -44,8 +37,8 @@ function closeActiveFile() {
 
 function closeAllFiles() {
   const state = activeEditorState();
-  for (const tab of state.tabs) {
-    editorStore.closeTab(tab.id);
+  for (const tab of [...state.tabs]) {
+    if (!tab.isPinned) editorStore.closeTab(tab.id);
   }
 }
 
@@ -90,16 +83,17 @@ function resolveDirectoryTarget(path: string, resourceType?: ExplorerResourceTyp
     return path;
   }
 
-  const lastSlash = path.lastIndexOf('/');
+  const lastSlash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
   return lastSlash >= 0 ? path.slice(0, lastSlash) : path;
 }
 
 function joinPath(parent: string, name: string) {
-  return parent.endsWith('/') ? `${parent}${name}` : `${parent}/${name}`;
+  const separator = parent.includes('\\') ? '\\' : '/';
+  return /[\\/]$/.test(parent) ? `${parent}${name}` : `${parent}${separator}${name}`;
 }
 
 function basename(path: string) {
-  const lastSlash = path.lastIndexOf('/');
+  const lastSlash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
   return lastSlash >= 0 ? path.slice(lastSlash + 1) : path;
 }
 
@@ -151,7 +145,7 @@ async function renameExplorerPath(args: any[] = []) {
     return;
   }
 
-  const lastSlash = path.lastIndexOf('/');
+  const lastSlash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
   const parent = lastSlash >= 0 ? path.slice(0, lastSlash) : '';
   const newPath = parent ? joinPath(parent, nextName.trim()) : nextName.trim();
 
@@ -208,7 +202,8 @@ async function copyRelativeFilePath(args: any[] = []) {
   const workspace = activeWorkspaceState();
   const rootPath = workspace.rootPath;
   const relativePath =
-    rootPath && path.startsWith(`${rootPath}/`) ? path.slice(rootPath.length + 1) : basename(path);
+    rootPath && path.replace(/\\/g, '/').startsWith(`${rootPath.replace(/\\/g, '/').replace(/\/$/, '')}/`)
+      ? path.slice(rootPath.replace(/[\\/]$/, '').length + 1) : basename(path);
 
   await navigator.clipboard.writeText(relativePath);
 }
@@ -218,6 +213,11 @@ const builtinCommandHandlers: Record<string, CommandHandler> = {
   'explorer.newFolder': (args) => createExplorerFolder(args),
   'file.save': () => saveActiveFile(),
   'file.saveAll': () => saveAllFiles(),
+  'workbench.action.splitEditor': () => editorStore.split(),
+  'workbench.action.pinEditor': () => {
+    const id = activeEditorState().activeTabId;
+    if (id) editorStore.togglePin(id);
+  },
   'file.rename': (args) => renameExplorerPath(args),
   'file.delete': (args) => deleteExplorerPath(args),
   'file.close': () => closeActiveFile(),
@@ -240,8 +240,8 @@ const builtinCommandHandlers: Record<string, CommandHandler> = {
   'workbench.view.extensions': () => dispatchWindowEvent(WindowEventName.openExtensions),
   'workbench.action.openSettings': () => dispatchWindowEvent(WindowEventName.openSettings),
   'workbench.action.reloadWindow': () => window.location.reload(),
-  'workbench.action.navigateBack': () => {},
-  'workbench.action.navigateForward': () => {},
+  'workbench.action.navigateBack': () => editorStore.navigate(-1),
+  'workbench.action.navigateForward': () => editorStore.navigate(1),
   'workbench.action.terminal.toggleTerminal': () =>
     dispatchWindowEvent(WindowEventName.togglePanel),
   'dscode.toggleResourceMetrics': () => dispatchWindowEvent(WindowEventName.toggleResourceMetrics),
@@ -254,5 +254,5 @@ export async function executeCommand(commandId: string, args: any[] = []) {
     return;
   }
 
-  await extensionCommands.executeCommand(commandId, args);
+  return extensionCommands.executeCommand(commandId, args);
 }

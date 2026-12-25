@@ -68,8 +68,7 @@ jobs:
             args: ''
           - platform: 'windows-latest'
             target: 'x86_64-pc-windows-msvc'
-            # jemalloc (tikv-jemalloc-sys) does not build on Windows
-            args: '-- --no-default-features'
+            args: '--bundles nsis,msi'
 
     runs-on: ${{ matrix.platform }}
 
@@ -119,7 +118,8 @@ jobs:
           path: extension-host/dist
 
       - name: Download Node.js for external binary
-        run: bash ./scripts/download-node.sh --all
+        shell: bash
+        run: bash ./scripts/download-node.sh --host
 
       # Ad-hoc codesigning on macOS prevents "damaged" Gatekeeper errors
       # on Apple Silicon. Will be replaced with proper Developer ID signing
@@ -172,24 +172,17 @@ jobs:
         shell: powershell
         run: |
           $version = $env:GITHUB_REF_NAME -replace '^v',''
-          $releaseDir = "src-tauri/target/release"
+          node scripts/stage-windows.mjs
+          if ($LASTEXITCODE) { throw "Runtime staging failed" }
           $dest = "DSCode-win32-x64-${version}.zip"
-          if (Test-Path $releaseDir) {
-            # Exclude debug symbols and build artifacts
-            $files = Get-ChildItem -Path $releaseDir -Exclude "*.pdb","*.lib","*.exp","*.ilk","*.d","build","deps",".fingerprint","incremental",".cargo-lock","examples"
-            $files = $files | Where-Object { $_.Name -notmatch '^\.' }
-            Compress-Archive -Path $files.FullName -DestinationPath $dest -Force
-            Write-Host "Created $dest"
-          } else {
-            Write-Host "WARNING: Release directory not found at $releaseDir"
-          }
+          tar.exe -a -cf $dest -C target/release dscode.exe node.exe allowed-hashes.json extension-host
 
       - name: Create portable archive (Linux)
         if: runner.os == 'Linux'
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           ARCH="${{ matrix.target == 'aarch64-unknown-linux-gnu' && 'arm64' || 'x64' }}"
-          SRC_DIR="src-tauri/target/release/bundle/appimage"
+          SRC_DIR="target/release/bundle/appimage"
           if [ -d "$SRC_DIR" ]; then
             # Find the AppImage (Tauri names it e.g. DSCode_0.2.0_amd64.AppImage)
             APPIMAGE=$(find "$SRC_DIR" -maxdepth 1 -name "*.AppImage" | head -n1)

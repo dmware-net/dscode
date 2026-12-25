@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -51,7 +52,12 @@ pub async fn write_file(
     let path_str = validated.to_string_lossy().to_string();
     drop(validator);
     tokio::task::spawn_blocking(move || {
-        fs::write(&path_str, content).map_err(|e| PathValidator::sanitize_error(&format!("{}", e)))
+        let new_file = !Path::new(&path_str).exists();
+        fs::write(&path_str, content).map_err(|e| PathValidator::sanitize_error(&format!("{}", e)))?;
+        if new_file || Path::new(&path_str).file_name().is_some_and(|n| n == ".gitignore" || n == ".ignore") {
+            invalidate_file_index();
+        }
+        Ok(())
     })
     .await
     .map_err(|e| format!("Task failed: {}", e))?
@@ -111,7 +117,7 @@ pub async fn read_directory(
         let mut nodes = Vec::new();
         for entry in entries.flatten() {
             let entry_path = entry.path();
-            let path_str_inner = entry_path.to_string_lossy().to_string();
+            let path_str_inner = Path::new(&path).join(entry.file_name()).to_string_lossy().to_string();
             if let Some(name) = entry.file_name().to_str() {
                 if name.starts_with('.') || name == "node_modules" || name == "target" {
                     continue;
@@ -249,7 +255,7 @@ pub async fn create_file(
             fs::create_dir_all(parent)
                 .map_err(|e| PathValidator::sanitize_error(&format!("{}", e)))?;
         }
-        fs::write(&path_str, "").map_err(|e| PathValidator::sanitize_error(&format!("{}", e)))
+        fs::File::create_new(&path_str).map(|_| invalidate_file_index()).map_err(|e| PathValidator::sanitize_error(&format!("{}", e)))
     })
     .await
     .map_err(|e| format!("Task failed: {}", e))?
@@ -288,7 +294,7 @@ pub async fn delete_file(
         if Path::new(&path_str).is_dir() {
             return Err("Path is a directory, not a file".to_string());
         }
-        fs::remove_file(&path_str).map_err(|e| PathValidator::sanitize_error(&format!("{}", e)))
+        fs::remove_file(&path_str).inspect(|_| invalidate_file_index()).map_err(|e| PathValidator::sanitize_error(&format!("{}", e)))
     })
     .await
     .map_err(|e| format!("Task failed: {}", e))?
@@ -309,7 +315,7 @@ pub async fn delete_folder(
         if !Path::new(&path_str).is_dir() {
             return Err("Path is not a directory".to_string());
         }
-        fs::remove_dir_all(&path_str).map_err(|e| PathValidator::sanitize_error(&format!("{}", e)))
+        fs::remove_dir_all(&path_str).inspect(|_| invalidate_file_index()).map_err(|e| PathValidator::sanitize_error(&format!("{}", e)))
     })
     .await
     .map_err(|e| format!("Task failed: {}", e))?
@@ -333,64 +339,156 @@ pub async fn rename_path(
         if Path::new(&new_str).exists() {
             return Err("Destination path already exists".to_string());
         }
-        fs::rename(&old_str, &new_str).map_err(|e| PathValidator::sanitize_error(&format!("{}", e)))
+        fs::rename(&old_str, &new_str).inspect(|_| invalidate_file_index()).map_err(|e| PathValidator::sanitize_error(&format!("{}", e)))
     })
     .await
     .map_err(|e| format!("Task failed: {}", e))?
 }
 
+struct IndexedFile {
+    relative: String,
+    key: String,
+}
+
+struct FileIndex {
+    generation: u64,
+    root: std::path::PathBuf,
+    files: Option<Arc<Vec<IndexedFile>>>,
+    built: Instant,
+}
+
+static FILE_INDEX: tokio::sync::Mutex<Option<FileIndex>> = tokio::sync::Mutex::const_new(None);
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn invalidate_file_index() {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn walk_files(root: &Path) -> impl Iterator<Item = IndexedFile> + '_ {
+    ignore::WalkBuilder::new(root)
+        .require_git(false)
+        .filter_entry(|entry| {
+            entry.depth() == 0 || !matches!(entry.file_name().to_str(), Some("node_modules" | "target"))
+        })
+        .build()
+        .flatten()
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .filter_map(move |entry| {
+            let relative = entry.path().strip_prefix(root).ok()?.to_str()?.to_owned();
+            let key = relative.replace('\\', "/").to_lowercase();
+            Some(IndexedFile { relative, key })
+        })
+}
+
+fn best_matches<T: std::borrow::Borrow<IndexedFile>>(
+    files: impl Iterator<Item = T>, root: &Path, query: &str, max: usize,
+) -> Vec<FileSearchResult> {
+    let mut best = std::collections::BinaryHeap::new();
+    for file in files {
+        let file = file.borrow();
+        let name = file.key.rsplit('/').next().unwrap_or_default();
+        let score = if name == query {
+            0
+        } else if name.starts_with(query) {
+            1
+        } else if name.contains(query) {
+            2
+        } else if file.key.contains(query) {
+            3
+        } else {
+            let mut chars = name.chars();
+            if !query.chars().all(|c| chars.any(|candidate| c == candidate)) {
+                continue;
+            }
+            4
+        };
+        let candidate = (score, file.relative.len(), &file.relative);
+        if best.len() < max || best.peek().is_some_and(|(s, len, path)| candidate < (*s, *len, path)) {
+            best.push((score, file.relative.len(), file.relative.clone()));
+            if best.len() > max {
+                best.pop();
+            }
+        }
+    }
+    best.into_sorted_vec().into_iter().map(|(_, _, relative)| FileSearchResult {
+        name: Path::new(&relative).file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        path: root.join(relative).to_string_lossy().into_owned(),
+        node_type: "file".into(),
+    }).collect()
+}
+
 #[tauri::command]
 pub async fn search_files(
     query: String, root_path: String, max_results: Option<usize>,
+    path_validator: tauri::State<'_, Arc<RwLock<PathValidator>>>,
 ) -> Result<Vec<FileSearchResult>, String> {
-    let max = max_results.unwrap_or(100);
-    let query_lower = query.to_lowercase();
-    tokio::task::spawn_blocking(move || {
-        let mut results = Vec::new();
-
-        fn walk_dir(
-            dir: &Path, query_lower: &str, results: &mut Vec<FileSearchResult>, max: usize,
-        ) {
-            if results.len() >= max {
-                return;
-            }
-
-            if let Ok(entries) = fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    if results.len() >= max {
-                        return;
-                    }
-
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    if name.starts_with('.') || name == "node_modules" || name == "target" {
-                        continue;
-                    }
-
-                    let path = entry.path().to_string_lossy().to_string();
-                    let is_dir = entry.path().is_dir();
-
-                    if name.to_lowercase().contains(query_lower) {
-                        results.push(FileSearchResult {
-                            name,
-                            path,
-                            node_type: if is_dir {
-                                "directory".to_string()
-                            } else {
-                                "file".to_string()
-                            },
-                        });
-                    }
-
-                    if is_dir {
-                        walk_dir(&entry.path(), query_lower, results, max);
-                    }
-                }
-            }
+    let validator = path_validator.read().await.clone();
+    let max = max_results.unwrap_or(100).min(1000);
+    let query = query.replace('\\', "/").to_lowercase();
+    let input = root_path.clone();
+    let root = tokio::task::spawn_blocking(move || validator.validate_file_path(&input))
+        .await.map_err(|e| e.to_string())??;
+    let mut cache = FILE_INDEX.lock().await;
+    let generation = GENERATION.load(std::sync::atomic::Ordering::Relaxed);
+    let files = match cache.as_ref() {
+        Some(index) if index.generation == generation && index.root == root && index.built.elapsed() < Duration::from_secs(30) => {
+            index.files.clone()
         }
-
-        walk_dir(Path::new(&root_path), &query_lower, &mut results, max);
-        Ok(results)
+        _ => {
+            let folder = root.clone();
+            let files = tokio::task::spawn_blocking(move || {
+                let mut files = Vec::new();
+                let mut bytes = 0;
+                for file in walk_files(&folder) {
+                    bytes += file.relative.capacity() + file.key.capacity() + std::mem::size_of::<IndexedFile>();
+                    if bytes > 48 * 1024 * 1024 {
+                        return None;
+                    }
+                    files.push(file);
+                }
+                Some(Arc::new(files))
+            }).await.map_err(|e| e.to_string())?;
+            *cache = Some(FileIndex { generation, root: root.clone(), files: files.clone(), built: Instant::now() });
+            files
+        }
+    };
+    drop(cache);
+    tokio::task::spawn_blocking(move || match files {
+        Some(files) => best_matches(files.iter(), Path::new(&root_path), &query, max),
+        None => best_matches(walk_files(&root), Path::new(&root_path), &query, max),
     })
-    .await
-    .map_err(|e| format!("Task failed: {}", e))?
+        .await.map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "manual cached Quick Open timing"]
+    fn quick_open_cached_latency() {
+        let files = (0..100_000).map(|i| {
+            let relative = format!("packages/project-{}/src/module-{i}.ts", i % 500);
+            IndexedFile { key: relative.clone(), relative }
+        }).collect::<Vec<_>>();
+        let mut times = Vec::new();
+        for query in ["mod", "module-12", "mdl", "src/module", "missing"].into_iter().cycle().take(50) {
+            let start = Instant::now();
+            let results = best_matches(files.iter(), Path::new("repo"), query, 100);
+            times.push(start.elapsed());
+            assert_eq!(results.len(), if query == "missing" { 0 } else { 100 });
+        }
+        times.sort_unstable();
+        println!("100k cached paths, 50 queries: median {:?}, p95 {:?}", times[24], times[47]);
+    }
+
+    #[test]
+    fn quick_open_ranks_and_limits_results_after_matching() {
+        let files = ["src/main/foo.rs", "main.rs", "domain.rs", "main", "my_app_init_new.rs"]
+            .map(|path| IndexedFile { relative: path.into(), key: path.into() });
+        let found = best_matches(files.iter(), Path::new("repo"), "main", 3);
+        assert_eq!(found.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["main", "main.rs", "domain.rs"]);
+        assert_eq!(best_matches(files.iter(), Path::new("repo"), "main", 5).len(), 5);
+        assert_eq!(best_matches(files.iter(), Path::new("repo"), "src/main", 1)[0].name, "foo.rs");
+    }
 }

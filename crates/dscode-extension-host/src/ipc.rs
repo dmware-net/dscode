@@ -9,7 +9,11 @@ use tokio::sync::{oneshot, Mutex, Notify, RwLock};
 use tracing::{debug, error, info};
 
 #[cfg(unix)]
-use tokio::net::UnixStream;
+use tokio::net::UnixStream as OutgoingStream;
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::{
+    ClientOptions, NamedPipeClient as OutgoingStream, NamedPipeServer, ServerOptions,
+};
 
 const MAX_MESSAGE_SIZE: usize = 50 * 1024 * 1024;
 
@@ -75,21 +79,21 @@ type PendingRequestMap = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value,
 
 // ── ExtensionIpc ────────────────────────────────────────────────────────────
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub struct ExtensionIpc {
-    write: Arc<Mutex<tokio::net::unix::OwnedWriteHalf>>,
+    write: Arc<Mutex<tokio::io::WriteHalf<OutgoingStream>>>,
     pending_requests: PendingRequestMap,
     message_id: Arc<Mutex<u64>>,
     alive: Arc<std::sync::atomic::AtomicBool>,
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub struct ExtensionIpc;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl ExtensionIpc {
-    pub fn new(stream: UnixStream) -> Self {
-        let (read_half, write_half) = stream.into_split();
+    pub fn new(stream: OutgoingStream) -> Self {
+        let (read_half, write_half) = tokio::io::split(stream);
         let write = Arc::new(Mutex::new(write_half));
         let pending_requests: PendingRequestMap = Arc::new(Mutex::new(HashMap::new()));
         let message_id = Arc::new(Mutex::new(0u64));
@@ -169,7 +173,10 @@ impl ExtensionIpc {
 
         {
             let mut writer = self.write.lock().await;
-            write_message(&mut *writer, &message).await?;
+            if let Err(error) = write_message(&mut *writer, &message).await {
+                self.pending_requests.lock().await.remove(&id);
+                return Err(error);
+            }
         }
 
         match tokio::time::timeout(std::time::Duration::from_secs(30), rx).await {
@@ -209,7 +216,7 @@ impl ExtensionIpc {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 impl ExtensionIpc {
     pub fn is_alive(&self) -> bool {
         false
@@ -234,7 +241,7 @@ pub struct IncomingIpc {
     shutdown: Arc<Notify>,
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub struct IncomingIpc;
 
 #[cfg(unix)]
@@ -329,7 +336,70 @@ impl IncomingIpc {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub struct IncomingIpc {
+    pipe: Mutex<Option<NamedPipeServer>>,
+    handler: Option<IncomingRequestHandler>,
+    shutdown: Arc<Notify>,
+}
+
+#[cfg(windows)]
+impl IncomingIpc {
+    pub fn new(socket_path: &str) -> Result<Self, String> {
+        let pipe = ServerOptions::new()
+            .first_pipe_instance(true)
+            .reject_remote_clients(true)
+            .create(socket_path)
+            .map_err(|e| format!("Failed to create extension pipe: {e}"))?;
+        Ok(Self {
+            pipe: Mutex::new(Some(pipe)),
+            handler: None,
+            shutdown: Arc::new(Notify::new()),
+        })
+    }
+
+    pub fn set_handler(&mut self, handler: IncomingRequestHandler) {
+        self.handler = Some(handler);
+    }
+
+    pub async fn start(&self) -> Result<(), String> {
+        let handler = self.handler.clone().ok_or("Missing incoming handler")?;
+        let Some(pipe) = self.pipe.lock().await.take() else { return Ok(()) };
+        let shutdown = self.shutdown.clone();
+        tokio::spawn(async move {
+            let mut pipe = pipe;
+            loop {
+                tokio::select! {
+                    _ = shutdown.notified() => break,
+                    result = pipe.connect() => {
+                        if let Err(e) = result {
+                            error!("Failed to connect extension pipe: {e}");
+                            break;
+                        }
+                    }
+                }
+                tokio::select! {
+                    _ = shutdown.notified() => break,
+                    result = handle_incoming_connection(&mut pipe, handler.clone(), Arc::new(Mutex::new(true))) => {
+                        if let Err(e) = result {
+                            error!("Extension pipe error: {e}");
+                        }
+                    }
+                }
+                if pipe.disconnect().is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(())
+    }
+
+    pub async fn stop(&self) {
+        self.shutdown.notify_one();
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 impl IncomingIpc {
     pub fn new(_socket_path: &str) -> Result<Self, String> {
         Err("IPC not supported on this platform".to_string())
@@ -344,13 +414,13 @@ impl IncomingIpc {
     pub async fn stop(&self) {}
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 async fn handle_incoming_connection(
-    stream: tokio::net::UnixStream,
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     handler: IncomingRequestHandler,
     running_flag: Arc<Mutex<bool>>,
 ) -> Result<(), String> {
-    let (read_half, write_half) = stream.into_split();
+    let (read_half, write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half);
     let write = Arc::new(Mutex::new(write_half));
 
@@ -422,17 +492,22 @@ impl IpcManager {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub async fn connect_outgoing(&self, id: &str, socket_path: &str) -> Result<(), String> {
         debug!(id = id, socket_path = socket_path, "Connecting outgoing");
 
+        #[cfg(unix)]
         let path = socket_path
             .strip_prefix("ipc://")
             .ok_or_else(|| format!("Invalid IPC URL: {}", socket_path))?;
 
         let max_attempts = 10;
         for attempt in 1..=max_attempts {
-            match UnixStream::connect(path).await {
+            #[cfg(unix)]
+            let connection = OutgoingStream::connect(path).await;
+            #[cfg(windows)]
+            let connection = ClientOptions::new().open(socket_path);
+            match connection {
                 Ok(stream) => {
                     let ipc = Arc::new(ExtensionIpc::new(stream));
                     let mut conns = self.outgoing.write().await;
@@ -457,7 +532,7 @@ impl IpcManager {
         Err("Failed to connect".to_string())
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     pub async fn connect_outgoing(&self, _id: &str, _socket_path: &str) -> Result<(), String> {
         Err("IPC not supported on this platform".to_string())
     }

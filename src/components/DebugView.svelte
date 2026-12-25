@@ -45,7 +45,7 @@
       {:else if selectedPanel === 'callstack'}
         <CallStackPanel />
       {:else if selectedPanel === 'console'}
-        <DebugConsole />
+        <DebugConsole visible />
       {/if}
     </div>
   </div>

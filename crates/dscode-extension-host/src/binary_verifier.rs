@@ -78,7 +78,11 @@ pub fn verify_binary(binary_path: &Path) -> Result<(), String> {
         return Ok(());
     }
 
-    let hashes_file = match find_hashes_file(binary_path) {
+    verify_with_hashes(binary_path, find_hashes_file(binary_path))
+}
+
+fn verify_with_hashes(binary_path: &Path, hashes: Option<PathBuf>) -> Result<(), String> {
+    let hashes_file = match hashes {
         Some(path) => path,
         None => {
             #[cfg(debug_assertions)]
@@ -116,11 +120,17 @@ pub fn verify_binary(binary_path: &Path) -> Result<(), String> {
 
 /// Compute the SHA256 hash of a file.
 fn compute_file_hash(path: &Path) -> Result<String, String> {
-    let data =
-        fs::read(path).map_err(|e| format!("Failed to read binary {:?}: {}", path, e))?;
-
+    use std::io::Read;
+    let mut file = fs::File::open(path).map_err(|e| format!("Failed to open binary {path:?}: {e}"))?;
+    let mut buffer = vec![0; 128 * 1024];
     let mut hasher = Sha256::new();
-    hasher.update(&data);
+    loop {
+        let size = file.read(&mut buffer).map_err(|e| format!("Failed to read binary {path:?}: {e}"))?;
+        if size == 0 {
+            break;
+        }
+        hasher.update(&buffer[..size]);
+    }
     let result = hasher.finalize();
 
     Ok(format!("{:x}", result))
@@ -154,15 +164,24 @@ mod tests {
 
     #[test]
     fn test_verify_binary_fails_without_hashes_file_in_release() {
-        // In debug mode, missing hashes file is OK.
-        // In release mode, it would fail. This test just validates
-        // the function doesn't panic.
-        let result = verify_binary(Path::new("/tmp/nonexistent-node"));
-        // In debug mode this should pass (warn and skip), in release it fails
+        let result = verify_with_hashes(Path::new("nonexistent-node"), None);
         #[cfg(debug_assertions)]
         assert!(result.is_ok());
         #[cfg(not(debug_assertions))]
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn verifies_large_binary_and_rejects_changed_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("node");
+        let data = vec![42u8; 300_001];
+        fs::write(&binary, &data).unwrap();
+        let digest = format!("{:x}", Sha256::digest(&data));
+        fs::write(dir.path().join(HASHES_FILE), serde_json::to_vec(&[digest]).unwrap()).unwrap();
+        verify_with_hashes(&binary, find_hashes_file(&binary)).unwrap();
+        fs::write(&binary, &data[..300_000]).unwrap();
+        assert!(verify_with_hashes(&binary, find_hashes_file(&binary)).unwrap_err().contains("mismatch"));
     }
 
     #[test]

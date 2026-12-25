@@ -1,40 +1,22 @@
-import { get } from 'svelte/store';
-import { editorStore } from '../../stores/editor';
+export function useAutoSave(save: (path: string) => Promise<void>) {
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
-export function useAutoSave() {
-  let autoSaveTimeout: number | null = null;
-
-  function scheduleAutoSave(
-    path: string,
-    delayMs: number,
-    saveFn: (path: string) => Promise<void>
-  ) {
-    cancelAutoSave();
-
-    autoSaveTimeout = window.setTimeout(async () => {
-      autoSaveTimeout = null;
-      const state = get(editorStore);
-      const content = state.openFiles.get(path)?.content;
-      if (content !== undefined) {
-        try {
-          await saveFn(path);
-          editorStore.markClean(path);
-        } catch (error) {
-          console.warn('[AutoSave] Failed:', error);
-        }
-      }
-    }, delayMs);
+  function cancel(path: string) {
+    clearTimeout(timers.get(path));
+    timers.delete(path);
   }
 
-  function cancelAutoSave() {
-    if (autoSaveTimeout !== null) {
-      clearTimeout(autoSaveTimeout);
-      autoSaveTimeout = null;
-    }
+  function schedule(path: string, delay: number) {
+    cancel(path);
+    timers.set(path, setTimeout(() => {
+      timers.delete(path);
+      void save(path);
+    }, delay));
   }
 
-  return {
-    scheduleAutoSave,
-    cancelAutoSave,
-  };
+  function clear() {
+    for (const path of timers.keys()) cancel(path);
+  }
+
+  return { schedule, cancel, clear };
 }

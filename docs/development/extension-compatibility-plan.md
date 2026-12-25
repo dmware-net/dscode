@@ -3,7 +3,7 @@
 
 **Target**: Achieve 100% compatibility with VS Code extensions (Top 100: 95%+, Top 1000: 90%+)
 **Timeline**: 4-6 months of focused development
-**Current State**: ~75% (API coverage good, UI integration incomplete)
+**Current state**: See [verified workflows and limitations](desktop-workflows.md#extension-compatibility). A representative Marketplace compatibility percentage has yet to be measured.
 
 ---
 

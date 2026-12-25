@@ -1,8 +1,9 @@
-use super::{SessionEvent, SessionManager, TextEditPayload};
+use super::{SessionEvent, SessionManager};
 use crate::commands::{CommandInfo, CommandRegistry, LanguageFeaturesRegistry};
 use dscode_extension_host::IncomingRequestHandler;
 use dscode_extension_host::PathValidator;
 use serde_json::{json, Map, Value};
+#[cfg(unix)]
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -198,9 +199,12 @@ impl SessionManager {
             *entry = Some(extension_host_main_str.clone());
         }
 
-        let mut manager = self.extension_host.lock().await;
-        manager.start(&extension_host_main_str, &outgoing_socket, &incoming_socket)?;
-        drop(manager);
+        let host = self.extension_host.clone();
+        let outgoing = outgoing_socket.clone();
+        let incoming = incoming_socket.clone();
+        tokio::task::spawn_blocking(move || {
+            host.blocking_lock().start(&extension_host_main_str, &outgoing, &incoming)
+        }).await.map_err(|e| e.to_string())??;
 
         {
             let mut outgoing = self.outgoing_socket.write().await;
@@ -394,7 +398,7 @@ impl SessionManager {
         match msg_type {
             "extension-host-ready" => {
                 info!("[SessionManager] Extension host ready signal received");
-                self.extension_host_ready.notify_waiters();
+                self.extension_host_ready.notify_one();
                 Ok(json!({"success": true}))
             }
             "get-extensions-dir" => {
@@ -490,6 +494,11 @@ impl SessionManager {
                 self.dispose_status_bar_item(owner, id).await?;
                 Ok(json!({"success": true}))
             }
+            "extension-activated" => {
+                let id = payload["extensionId"].as_str().ok_or("Missing extension ID")?;
+                self.mark_extension_active(id, true).await;
+                Ok(json!({"success": true}))
+            }
             "command-registered" => {
                 if let Some(command) = payload.get("command").and_then(|v| v.as_str()) {
                     let owner = payload
@@ -501,6 +510,9 @@ impl SessionManager {
                     self.publish_command_list().await;
 
                     if let Some(registry) = self.app_handle.try_state::<CommandRegistry>() {
+                        if registry.get_command(command).is_some() {
+                            return Ok(json!({"success": true}));
+                        }
                         let cmd_info = CommandInfo {
                             id: command.to_string(),
                             label: command.to_string(),
@@ -645,61 +657,21 @@ impl SessionManager {
                     Ok(json!({ "success": true }))
                 }
             }
-            "applyEdits" => {
-                let path = payload
-                    .get("uri")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| "Missing document uri".to_string())?;
-                let edits_value = payload
-                    .get("edits")
-                    .cloned()
-                    .ok_or_else(|| "Missing edits payload".to_string())?;
-                let mut edits: Vec<TextEditPayload> = serde_json::from_value(edits_value)
-                    .map_err(|e| format!("Invalid edits payload: {}", e))?;
-                let end_of_line =
-                    payload.get("endOfLine").and_then(|v| v.as_i64()).map(|v| v as i32);
-
-                let path_clone = path.to_string();
-                let original = tokio::time::timeout(
-                    Duration::from_secs(FILE_IO_TIMEOUT_SECS),
-                    tokio::task::spawn_blocking(move || fs::read_to_string(&path_clone)),
-                )
-                .await
-                .map_err(|_| format!("Failed to read document {}: read timed out", path))?
-                .map_err(|e| format!("Task failed: {}", e))?
-                .map_err(|e| format!("Failed to read document {}: {}", path, e))?;
-                let updated = Self::apply_text_edits(&original, &mut edits, end_of_line)?;
-                let version = self.persist_document(path, &updated).await?;
-
-                Ok(json!({ "success": true, "version": version, "content": updated }))
-            }
-            "insertSnippet" => {
-                let path = payload
-                    .get("uri")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| "Missing document uri".to_string())?;
-                let snippet = payload.get("snippet").and_then(|v| v.as_str()).unwrap_or("");
-                let locations = Self::parse_snippet_locations(payload.get("location"));
-
-                let plain = Self::snippet_to_plain(snippet);
-                let mut edits: Vec<TextEditPayload> = locations
-                    .into_iter()
-                    .map(|range| TextEditPayload { range, new_text: plain.clone() })
-                    .collect();
-
-                let path_clone = path.to_string();
-                let original = tokio::time::timeout(
-                    Duration::from_secs(FILE_IO_TIMEOUT_SECS),
-                    tokio::task::spawn_blocking(move || fs::read_to_string(&path_clone)),
-                )
-                .await
-                .map_err(|_| format!("Failed to read document {}: read timed out", path))?
-                .map_err(|e| format!("Task failed: {}", e))?
-                .map_err(|e| format!("Failed to read document {}: {}", path, e))?;
-                let updated = Self::apply_text_edits(&original, &mut edits, None)?;
-                let version = self.persist_document(path, &updated).await?;
-
-                Ok(json!({ "success": true, "version": version, "content": updated }))
+            "applyEdits" | "insertSnippet" => {
+                let path = payload["uri"].as_str().ok_or("Missing document uri")?.to_owned();
+                let validator = self.path_validator.read().await.clone();
+                tokio::task::spawn_blocking(move || validator.validate_file_path(&path))
+                    .await.map_err(|e| e.to_string())??;
+                let id = Uuid::new_v4().to_string();
+                let (tx, rx) = oneshot::channel();
+                self.pending_execute_command_requests.write().await.insert(id.clone(), tx);
+                self.emit_event(SessionEvent::EditorEditRequest { id: id.clone(), payload });
+                let result = tokio::time::timeout(Duration::from_secs(10), rx).await;
+                self.pending_execute_command_requests.write().await.remove(&id);
+                match result {
+                    Ok(Ok(Some(value))) => Ok(value),
+                    _ => Err("Editor did not acknowledge the edit".into()),
+                }
             }
             "setDecorations" => {
                 let uri = payload

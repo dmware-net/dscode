@@ -1,6 +1,8 @@
 use super::contributions::ExtensionContributes;
 use super::{ExtensionInfo, SessionEvent, SessionManager, SessionState};
 use crate::marketplace;
+use crate::commands::{CommandInfo, CommandRegistry};
+use tauri::Manager;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use semver::Version;
@@ -86,7 +88,30 @@ impl SessionManager {
 
         {
             let mut state = self.state.write().await;
+            for ext in &mut extensions {
+                ext.active = state.active_extensions.iter().any(|active| active.id == ext.id);
+            }
             state.installed_extensions = extensions.clone();
+        }
+
+        if let Some(registry) = self.app_handle.try_state::<CommandRegistry>() {
+            for ext in &extensions {
+                for id in &ext.commands {
+                    if registry.get_command(id).is_some_and(|cmd| cmd.owner != ext.id) {
+                        continue;
+                    }
+                    let command = ext.contributes.as_ref()
+                        .and_then(|c| c.commands.iter().find(|cmd| cmd.command == *id));
+                    registry.register_command(CommandInfo {
+                        id: id.clone(),
+                        owner: ext.id.clone(),
+                        label: command.map(|cmd| cmd.title.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| id.clone()),
+                        category: command.and_then(|cmd| cmd.category.clone()).or_else(|| Some(ext.name.clone())),
+                        when: command.and_then(|cmd| cmd.enablement.clone()),
+                        keybinding: None,
+                    })?;
+                }
+            }
         }
 
         self.rebuild_command_index(&extensions).await;
@@ -265,7 +290,7 @@ impl SessionManager {
         dependencies.sort();
         dependencies.dedup();
 
-        let activation_events = manifest
+        let mut activation_events = manifest
             .get("activationEvents")
             .and_then(|v| v.as_array())
             .map(|arr| {
@@ -287,6 +312,15 @@ impl SessionManager {
                     .collect::<Vec<String>>()
             })
             .unwrap_or_default();
+
+        if let Some(languages) = manifest["contributes"]["languages"].as_array() {
+            for id in languages.iter().filter_map(|language| language["id"].as_str()) {
+                activation_events.push(format!("onLanguage:{id}"));
+            }
+        }
+        activation_events.extend(commands.iter().map(|command| format!("onCommand:{command}")));
+        activation_events.sort();
+        activation_events.dedup();
 
         let repository = manifest.get("repository").and_then(|value| {
             if let Some(url) = value.as_str() {
@@ -325,6 +359,12 @@ impl SessionManager {
         drop(state);
 
         for ext_info in extensions {
+            if ext_info.active || ext_info.activation_events.iter().all(|event| {
+                event == "*" || event == "onStartupFinished" || event == "onLanguage"
+                    || event.starts_with("onLanguage:") || event.starts_with("onCommand:")
+            }) {
+                continue;
+            }
             if let Err(e) = self.load_extension_internal(&ext_info.id).await {
                 warn!("Failed to load extension {}: {}", ext_info.id, e);
             }
@@ -373,16 +413,13 @@ impl SessionManager {
     }
 
     async fn load_extension_internal(&self, extension_id: &str) -> Result<(), String> {
-        let extension_path = self.app_dirs.extensions_dir.join(extension_id);
-
-        if !extension_path.exists() {
-            return Err(format!("Extension directory not found: {:?}", extension_path));
-        }
-
         info!("Loading extension: {}", extension_id);
 
         let payload = json!({ "extensionId": extension_id });
-        self.ipc_manager.request("main", "activate-extension", payload).await?;
+        let result = self.ipc_manager.request("main", "activate-extension", payload).await?;
+        if result["success"] != true {
+            return Err(result["error"].as_str().unwrap_or("Extension activation failed").to_string());
+        }
 
         Ok(())
     }
@@ -490,6 +527,9 @@ impl SessionManager {
         drop(state);
 
         self.remove_extension_commands(extension_id).await;
+        if let Some(registry) = self.app_handle.try_state::<CommandRegistry>() {
+            registry.clear_commands_by_owner(extension_id);
+        }
         self.publish_command_list().await;
         self.remove_extension_status_bar_items(extension_id).await;
 
@@ -499,10 +539,13 @@ impl SessionManager {
         Ok(())
     }
 
-    async fn mark_extension_active(&self, extension_id: &str, active: bool) {
+    pub(super) async fn mark_extension_active(&self, extension_id: &str, active: bool) {
         let mut state = self.state.write().await;
 
         if let Some(ext) = state.installed_extensions.iter_mut().find(|e| e.id == extension_id) {
+            if ext.active == active {
+                return;
+            }
             ext.active = active;
         }
 
@@ -719,7 +762,7 @@ impl SessionManager {
         &self, command: String, args: Vec<serde_json::Value>,
     ) -> Result<serde_json::Value, String> {
         self.ensure_command_ready(&command).await?;
-        self.ipc_manager
+        let response = self.ipc_manager
             .request(
                 "main",
                 "executeCommand",
@@ -728,7 +771,11 @@ impl SessionManager {
                     "args": args,
                 }),
             )
-            .await
+            .await?;
+        if response["success"] == false {
+            return Err(response["error"].as_str().unwrap_or("Extension command failed").to_string());
+        }
+        Ok(response.get("result").cloned().unwrap_or(serde_json::Value::Null))
     }
 
     pub async fn notify_extension_tree_event(
@@ -766,11 +813,12 @@ impl SessionManager {
     }
 
     async fn reload_extensions_after_install(&self) -> Result<(), String> {
+        self.scan_and_emit_extensions().await?;
         if let Err(err) = self.ipc_manager.request("main", "reload-extensions", json!({})).await {
             error!("[Extensions] Failed to request extension host reload: {}", err);
         }
 
-        self.scan_and_emit_extensions().await
+        Ok(())
     }
 
     fn scan_extension_dir(extension_path: &Path) -> Result<InstalledExtension, String> {

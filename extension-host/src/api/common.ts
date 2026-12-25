@@ -589,11 +589,11 @@ export class CodeActionKind {
   }
 
   intersects(other: CodeActionKind): boolean {
-    return this.value === other.value || other.value.startsWith(this.value + '.');
+    return this.contains(other) || other.contains(this);
   }
 
   contains(other: CodeActionKind): boolean {
-    return this.value === other.value || other.value.startsWith(this.value + '.');
+    return !this.value || this.value === other.value || other.value.startsWith(this.value + '.');
   }
 }
 

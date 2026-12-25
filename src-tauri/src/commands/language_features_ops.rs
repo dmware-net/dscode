@@ -445,6 +445,26 @@ pub async fn clear_language_providers(
 
 const EXTENSION_HOST_ID: &str = "main";
 
+#[tauri::command]
+pub async fn invoke_language_provider(
+    method: String, language_id: String, uri: String, arguments: serde_json::Value,
+    session: State<'_, Arc<RwLock<SessionManager>>>,
+) -> Result<serde_json::Value, String> {
+    match method.as_str() {
+        "provideSignatureHelp" | "provideDocumentHighlights" | "provideFoldingRanges"
+        | "provideSelectionRanges" | "provideRangeFormatting" | "provideOnTypeFormatting"
+        | "provideDeclaration" | "provideImplementation" | "provideTypeDefinition"
+        | "provideRename" | "prepareRename" | "provideCodeActions" => {}
+        _ => return Err("Unsupported language provider".into()),
+    }
+    let mut payload = arguments;
+    let fields = payload.as_object_mut().ok_or("Expected provider arguments")?;
+    fields.insert("document".into(), document_payload(&language_id, &uri));
+    fields.insert("languageId".into(), json!(language_id));
+    fields.remove("token");
+    request_language_feature(session.inner().clone(), &method, &method, payload).await
+}
+
 fn document_payload(language_id: &str, uri: &str) -> serde_json::Value {
     json!({
         "uri": uri,
@@ -651,7 +671,7 @@ pub async fn invoke_completion_provider(
         "document": document_payload(&language_id, &uri),
         "position": position_payload(line, character),
         "context": {
-            "triggerKind": if trigger_character.is_some() { 2 } else { 1 },
+            "triggerKind": if trigger_character.is_some() { 1 } else { 0 },
             "triggerCharacter": trigger_character
         }
     });

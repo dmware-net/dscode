@@ -299,14 +299,32 @@ export class CodeLens {
 
 // l10n API for localization
 export const l10n = {
-  t(message: string, ...args: unknown[]): string {
-    if (args.length === 0) return message;
-    if (args.length === 1 && typeof args[0] === 'object' && args[0] !== null) {
-      const obj = args[0] as Record<string, unknown>;
-      return message.replace(/\{(\w+)\}/g, (_, key) => String(obj[key] ?? `{${key}}`));
+  t(
+    message: string | { message: string; args?: unknown[] | Record<string, unknown>; comment?: string | string[] },
+    ...args: unknown[]
+  ): string {
+    let template: string;
+    let values: unknown[] = args;
+    if (typeof message === 'string') {
+      template = message;
+    } else {
+      template = message.message;
+      const optionArgs = message.args;
+      if (optionArgs === undefined) {
+        values = [];
+      } else if (Array.isArray(optionArgs)) {
+        values = optionArgs;
+      } else {
+        values = [optionArgs];
+      }
     }
-    return message.replace(/\{(\d+)\}/g, (_, index) =>
-      String(args[parseInt(index)] ?? `{${index}}`)
+    if (values.length === 0) return template;
+    if (values.length === 1 && typeof values[0] === 'object' && values[0] !== null) {
+      const obj = values[0] as Record<string, unknown>;
+      return template.replace(/\{(\w+)\}/g, (_, key) => String(obj[key] ?? `{${key}}`));
+    }
+    return template.replace(/\{(\d+)\}/g, (_, index) =>
+      String(values[parseInt(index)] ?? `{${index}}`)
     );
   },
   bundle: undefined as string | undefined,

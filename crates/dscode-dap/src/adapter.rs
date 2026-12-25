@@ -73,6 +73,10 @@ type PendingResponseMap = Arc<Mutex<HashMap<i32, oneshot::Sender<Result<Value, S
 /// State is held in `Arc<Mutex<>>`, separate from process/writer.
 /// Lock ordering: state -> process -> writer -> pending_responses.
 pub struct DebugAdapter {
+    initialized: Arc<tokio::sync::Notify>,
+    events: tokio::sync::broadcast::Sender<Value>,
+    configuration_done: Mutex<bool>,
+    thread: Arc<std::sync::atomic::AtomicI32>,
     state: Arc<Mutex<DebugAdapterState>>,
     session: DebugSession,
     process: Arc<Mutex<Option<TokioChild>>>,
@@ -101,6 +105,10 @@ impl DebugAdapter {
     /// - `adapter_args` — Arguments to pass to the adapter command.
     pub fn new(session: DebugSession, adapter_command: String, adapter_args: Vec<String>) -> Self {
         Self {
+            initialized: Arc::new(tokio::sync::Notify::new()),
+            events: tokio::sync::broadcast::channel(512).0,
+            configuration_done: Mutex::new(false),
+            thread: Arc::new(std::sync::atomic::AtomicI32::new(1)),
             state: Arc::new(Mutex::new(DebugAdapterState::Stopped)),
             session,
             process: Arc::new(Mutex::new(None)),
@@ -188,7 +196,7 @@ impl DebugAdapter {
         }
 
         let mut cmd = TokioCommand::new(&self.adapter_command);
-        cmd.args(&self.adapter_args)
+        cmd.kill_on_drop(true).args(&self.adapter_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -232,6 +240,9 @@ impl DebugAdapter {
         let pending_clone = Arc::clone(&self.pending_responses);
         let state_clone = Arc::clone(&self.state);
         let session_id_clone = self.session.id.clone();
+        let initialized = self.initialized.clone();
+        let events = self.events.clone();
+        let thread = self.thread.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             let mut header_buf = String::new();
@@ -269,8 +280,8 @@ impl DebugAdapter {
                     }
                 }
 
-                if content_length == 0 {
-                    continue;
+                if content_length == 0 || content_length > 32 * 1024 * 1024 {
+                    break;
                 }
 
                 let mut body = vec![0u8; content_length];
@@ -286,6 +297,18 @@ impl DebugAdapter {
                     }
                 };
 
+                if response["type"] == "event" {
+                    if response["event"] == "initialized" {
+                        initialized.notify_one();
+                    }
+                    if response["event"] == "stopped" || response["body"]["reason"] == "started" {
+                        if let Some(id) = response["body"]["threadId"].as_i64() {
+                            thread.store(id as i32, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    let _ = events.send(response);
+                    continue;
+                }
                 if response.get("type").and_then(|t| t.as_str()) == Some("response") {
                     if let Some(seq) = response.get("request_seq").and_then(|v| v.as_i64()) {
                         let mut pending_guard = pending_clone.lock().await;
@@ -304,6 +327,7 @@ impl DebugAdapter {
                 }
             }
 
+            let _ = events.send(serde_json::json!({"event":"terminated"}));
             // Read loop ended -- transition to Crashed if still active
             {
                 let mut state = state_clone.lock().await;
@@ -463,7 +487,7 @@ impl DebugAdapter {
 
     #[instrument(skip(self))]
     pub async fn initialize(&self) -> Result<Value, String> {
-        self.send_request(
+        let capabilities = self.send_request(
             "initialize",
             Some(serde_json::json!({
                 "clientID": "dscode",
@@ -474,10 +498,44 @@ impl DebugAdapter {
                 "columnsStartAt1": true,
                 "supportsVariableType": true,
                 "supportsVariablePaging": true,
-                "supportsRunInTerminalRequest": true,
+                "supportsRunInTerminalRequest": false,
             })),
         )
-        .await
+        .await?;
+        *self.configuration_done.lock().await = capabilities["supportsConfigurationDoneRequest"] == true;
+        self.transition(DebugAdapterState::Configured).await?;
+        Ok(capabilities)
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Value> {
+        self.events.subscribe()
+    }
+
+    pub fn thread_id(&self) -> i32 {
+        self.thread.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub async fn inspect(&self, command: &str, arguments: Value) -> Result<Value, String> {
+        match command {
+            "stackTrace" | "scopes" | "variables" | "evaluate" => self.send_request(command, Some(arguments)).await,
+            _ => Err("Unsupported inspection request".into()),
+        }
+    }
+
+    pub async fn launch_configured(&self, configuration: Value, files: HashMap<String, Vec<crate::types::SourceBreakpoint>>) -> Result<(), String> {
+        let configure = async {
+            tokio::time::timeout(std::time::Duration::from_secs(30), self.initialized.notified())
+                .await.map_err(|_| "Adapter did not signal initialization".to_string())?;
+            for (path, points) in files {
+                self.set_breakpoints(serde_json::json!({"path":path}), points).await?;
+            }
+            if *self.configuration_done.lock().await {
+                self.send_request("configurationDone", Some(serde_json::json!({}))).await?;
+            }
+            Ok::<(), String>(())
+        };
+        tokio::try_join!(self.launch(configuration), configure)?;
+        self.transition(DebugAdapterState::Running).await
     }
 
     pub async fn launch(&self, configuration: Value) -> Result<(), String> {

@@ -210,7 +210,8 @@ class ExtensionImpl<T> extends Extension<T> {
     packageJSON: Record<string, unknown>,
     extensionKind: ExtensionKind,
     isActive: boolean,
-    exports: T
+    exports: T,
+    private readonly activateExtension?: () => Promise<void>
   ) {
     super();
     this.id = id;
@@ -227,30 +228,12 @@ class ExtensionImpl<T> extends Extension<T> {
   }
 
   get exports(): T {
-    if (this._exports === undefined || this._exports === null) {
-      const createStub = (): any =>
-        new Proxy(function () {}, {
-          get(_target: any, prop: string | symbol) {
-            if (prop === Symbol.unscopables) return undefined;
-            if (prop === 'then') return undefined;
-            if (prop === 'toJSON') return () => ({});
-            if (prop === 'constructor') return undefined;
-            return createStub();
-          },
-          apply() {
-            return undefined;
-          },
-          construct() {
-            return createStub();
-          },
-        });
-      return createStub() as unknown as T;
-    }
     return this._exports;
   }
 
   async activate(): Promise<T> {
-    this._isActive = true;
+    if (!this._isActive) await this.activateExtension?.();
+    if (!this._isActive) throw new Error(`Extension failed to activate: ${this.id}`);
     return this.exports;
   }
 }
@@ -268,14 +251,20 @@ export class ExtensionsAPI {
   }
 
   getExtension<T>(extensionId: string): Extension<T> | undefined {
-    return this._extensions.find((ext) => ext.id === extensionId) as Extension<T> | undefined;
+    return this._extensions.find((ext) => ext.id.toLowerCase() === extensionId.toLowerCase()) as Extension<T> | undefined;
+  }
+
+  unregisterExtension(id: string) {
+    this._extensions = this._extensions.filter(ext => ext.id !== id);
+    this._onDidChange.fire();
   }
 
   registerExtension<T>(
     id: string,
     path: string,
     packageJSON: Record<string, unknown>,
-    exports: T
+    exports: T,
+    activate?: () => Promise<void>
   ): Extension<T> {
     const ext = new ExtensionImpl(
       id,
@@ -284,7 +273,8 @@ export class ExtensionsAPI {
       packageJSON,
       ExtensionKind.Workspace,
       false,
-      exports
+      exports,
+      activate
     );
     this._extensions.push(ext);
     this._onDidChange.fire();

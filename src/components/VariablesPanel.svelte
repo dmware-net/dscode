@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { variables, scopes } from '../lib/stores';
+  import { loadVariables, logDebug } from '../lib/debug-session';
   import type { Variable, Scope } from '../lib/types';
 
   let currentScopes: Scope[] = [];
@@ -12,6 +13,7 @@
   onMount(() => {
     scopesUnsubscribe = scopes.subscribe((s) => {
       currentScopes = s;
+      expandedItems = new Set();
     });
     variablesUnsubscribe = variables.subscribe((v) => {
       currentVariables = v;
@@ -23,11 +25,12 @@
     if (variablesUnsubscribe) variablesUnsubscribe();
   });
 
-  function toggleExpand(itemId: string) {
+  function toggleExpand(itemId: string, reference: number) {
     if (expandedItems.has(itemId)) {
       expandedItems.delete(itemId);
     } else {
       expandedItems.add(itemId);
+      void loadVariables(reference).catch(error => logDebug(`Error: ${error}`));
     }
     expandedItems = expandedItems; // Trigger reactivity
   }
@@ -59,7 +62,7 @@
     {:else}
       {#each currentScopes as scope}
         <div class="scope-section">
-          <button class="scope-header" on:click={() => toggleExpand(`scope-${scope.name}`)}>
+          <button class="scope-header" on:click={() => toggleExpand(`scope-${scope.name}`, scope.variablesReference)}>
             <span class="expand-icon" class:expanded={expandedItems.has(`scope-${scope.name}`)}>
               ▶
             </span>
@@ -68,14 +71,14 @@
 
           {#if expandedItems.has(`scope-${scope.name}`)}
             <div class="scope-content">
-              {#each currentVariables as variable}
+              {#each currentVariables.filter(v => v.parentReference === scope.variablesReference) as variable}
                 <div class="variable-item">
                   <div class="variable-row">
                     {#if variable.variablesReference > 0}
                       <button
                         class="expand-icon"
-                        class:expanded={expandedItems.has(`var-${variable.name}`)}
-                        on:click={() => toggleExpand(`var-${variable.name}`)}
+                        class:expanded={expandedItems.has(`var-${variable.variablesReference}`)}
+                        on:click={() => toggleExpand(`var-${variable.variablesReference}`, variable.variablesReference)}
                       >
                         ▶
                       </button>
@@ -90,6 +93,11 @@
                       <span class="variable-type">{variable.type}</span>
                     {/if}
                   </div>
+                  {#if expandedItems.has(`var-${variable.variablesReference}`)}
+                    {#each currentVariables.filter(v => v.parentReference === variable.variablesReference) as child}
+                      <div class="variable-row"><span class="variable-name">{child.name}:</span> {child.value}</div>
+                    {/each}
+                  {/if}
                 </div>
               {/each}
             </div>
@@ -97,32 +105,6 @@
         </div>
       {/each}
 
-      {#if currentScopes.length === 0}
-        {#each currentVariables as variable}
-          <div class="variable-item">
-            <div class="variable-row">
-              {#if variable.variablesReference > 0}
-                <button
-                  class="expand-icon"
-                  class:expanded={expandedItems.has(`var-${variable.name}`)}
-                  on:click={() => toggleExpand(`var-${variable.name}`)}
-                >
-                  ▶
-                </button>
-              {:else}
-                <span class="no-expand"></span>
-              {/if}
-              <span class="variable-icon">{getVariableIcon(variable)}</span>
-              <span class="variable-name">{variable.name}</span>
-              <span class="variable-separator">:</span>
-              <span class="variable-value">{variable.value}</span>
-              {#if variable.type}
-                <span class="variable-type">{variable.type}</span>
-              {/if}
-            </div>
-          </div>
-        {/each}
-      {/if}
     {/if}
   </div>
 </div>

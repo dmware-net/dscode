@@ -23,6 +23,7 @@ export interface StackFrame {
 }
 
 export interface Variable {
+  parentReference?: number;
   name: string;
   value: string;
   type?: string;

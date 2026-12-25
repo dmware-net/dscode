@@ -134,7 +134,7 @@ impl KeybindingRegistry {
             },
             Keybinding {
                 command: "file.saveAll".to_string(),
-                key: format!("{}+K {}+S", modifier, modifier),
+                key: format!("{}+K S", modifier),
                 when: Some("activeEditor".to_string()),
                 platform: None,
                 owner: "__builtin__".to_string(),

@@ -227,6 +227,7 @@ export class ExtensionHostBridge extends EventEmitter {
         await this.emitAsync('activate-extension', extensionId);
       } catch (error) {
         console.error(`[Bridge] Extension activation error for ${extensionId}:`, error);
+        return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
       return { success: true };
     });
@@ -348,6 +349,13 @@ export class ExtensionHostBridge extends EventEmitter {
         });
       });
     });
+
+    for (const event of ['textDocumentOpened', 'textDocumentChanged', 'textDocumentSaved', 'textDocumentClosed', 'selectionChanged', 'visibleRangesChanged', 'activeEditorChanged']) {
+      this.ipc.on(event, async (payload: unknown) => {
+        this.emit(event, InputValidator.validatePayload(payload));
+        return { success: true };
+      });
+    }
 
     this.ipc.on('configuration-changed', async (payload: unknown) => {
       const validatedPayload = InputValidator.validatePayload(payload);
@@ -759,6 +767,7 @@ export class ExtensionHostBridge extends EventEmitter {
           await result;
         }
       } catch (error) {
+        if (event === 'activate-extension') throw error;
         console.error(`[Bridge] Error in listener for '${event}':`, error);
       }
     }

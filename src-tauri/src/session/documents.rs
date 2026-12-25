@@ -1,6 +1,5 @@
-use super::{PositionPayload, RangePayload, SessionEvent, SessionManager, TextEditPayload};
+use super::{RangePayload, SessionEvent, SessionManager};
 use crate::commands::TextDocumentContentChange;
-use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -8,7 +7,12 @@ use std::path::Path;
 
 impl SessionManager {
     pub(super) async fn open_text_document(&self, path: &str) -> Result<Value, String> {
-        let content = fs::read_to_string(path).unwrap_or_default();
+        let validator = self.path_validator.read().await.clone();
+        let input = path.to_owned();
+        let content = tokio::task::spawn_blocking(move || {
+            let file = validator.validate_file_path(&input)?;
+            fs::read_to_string(file).map_err(|e| e.to_string())
+        }).await.map_err(|e| e.to_string())??;
         let eol = if content.contains("\r\n") { 2 } else { 1 };
         let version = self.get_document_version(path).await;
 
@@ -23,13 +27,16 @@ impl SessionManager {
     }
 
     pub(super) async fn persist_document(&self, path: &str, content: &str) -> Result<i32, String> {
-        if let Some(parent) = Path::new(path).parent() {
-            if let Err(err) = fs::create_dir_all(parent) {
-                return Err(format!("Failed to prepare document directory {:?}: {}", parent, err));
+        let validator = self.path_validator.read().await.clone();
+        let input = path.to_owned();
+        let text = content.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let file = validator.validate_file_path(&input)?;
+            if let Some(parent) = file.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-        }
-
-        fs::write(path, content).map_err(|e| format!("Failed to save document {}: {}", path, e))?;
+            fs::write(file, text).map_err(|e| e.to_string())
+        }).await.map_err(|e| e.to_string())??;
 
         let version = self.bump_document_version(path).await;
         self.emit_event(SessionEvent::DocumentChanged {
@@ -81,129 +88,6 @@ impl SessionManager {
             "css" | "scss" | "less" => "css",
             _ => "plaintext",
         }
-    }
-
-    pub(super) fn snippet_to_plain(snippet: &str) -> String {
-        let placeholder =
-            Regex::new(r"\$\{(\d+):([^}]*)\}").expect("snippet placeholder regex is valid");
-        let tabstop = Regex::new(r"\$(\d+)").expect("snippet tabstop regex is valid");
-        let mut result = placeholder.replace_all(snippet, "$2").into_owned();
-        result = tabstop.replace_all(&result, "").into_owned();
-        result.replace("\\$", "$")
-    }
-
-    pub(super) fn parse_snippet_locations(location: Option<&Value>) -> Vec<RangePayload> {
-        fn push_location(target: &mut Vec<RangePayload>, value: &Value) {
-            if let Ok(range) = serde_json::from_value::<RangePayload>(value.clone()) {
-                target.push(range);
-                return;
-            }
-
-            if let Ok(position) = serde_json::from_value::<PositionPayload>(value.clone()) {
-                target.push(RangePayload::from_position(position));
-            }
-        }
-
-        let mut ranges = Vec::new();
-        match location {
-            Some(Value::Array(items)) => {
-                for item in items {
-                    push_location(&mut ranges, item);
-                }
-            }
-            Some(value) => push_location(&mut ranges, value),
-            None => {}
-        }
-
-        if ranges.is_empty() {
-            ranges.push(RangePayload::from_position(PositionPayload { line: 0, character: 0 }));
-        }
-
-        ranges
-    }
-
-    pub(super) fn apply_text_edits(
-        original: &str, edits: &mut [TextEditPayload], end_of_line: Option<i32>,
-    ) -> Result<String, String> {
-        let mut normalized = original.replace("\r\n", "\n");
-        let original_crlf = original.contains("\r\n");
-
-        edits.sort_by(|a, b| {
-            b.range
-                .start
-                .line
-                .cmp(&a.range.start.line)
-                .then_with(|| b.range.start.character.cmp(&a.range.start.character))
-        });
-
-        for edit in edits.iter() {
-            let line_offsets = Self::build_line_offsets(&normalized);
-            let start = Self::offset_for_position(&normalized, &line_offsets, &edit.range.start)?;
-            let end = Self::offset_for_position(&normalized, &line_offsets, &edit.range.end)?;
-            let replacement = edit.new_text.replace("\r\n", "\n");
-            normalized.replace_range(start..end, &replacement);
-        }
-
-        let newline = match end_of_line {
-            Some(2) => "\r\n",
-            Some(1) => "\n",
-            _ => {
-                if original_crlf {
-                    "\r\n"
-                } else {
-                    "\n"
-                }
-            }
-        };
-
-        let result = if newline == "\n" { normalized } else { normalized.replace("\n", newline) };
-
-        Ok(result)
-    }
-
-    fn build_line_offsets(text: &str) -> Vec<usize> {
-        let mut offsets = vec![0];
-        for (idx, ch) in text.char_indices() {
-            if ch == '\n' {
-                offsets.push(idx + 1);
-            }
-        }
-        offsets
-    }
-
-    fn offset_for_position(
-        text: &str, offsets: &[usize], position: &PositionPayload,
-    ) -> Result<usize, String> {
-        if offsets.is_empty() {
-            return Ok(0);
-        }
-
-        let line_index = position.line.min(offsets.len() - 1);
-        let line_start = offsets[line_index];
-        let line_end = if line_index + 1 < offsets.len() {
-            offsets[line_index + 1].saturating_sub(1)
-        } else {
-            text.len()
-        };
-
-        let line_text = &text[line_start..line_end];
-        let total_chars = line_text.chars().count();
-        let target_chars = position.character.min(total_chars);
-
-        let mut byte_offset = line_start;
-        for (consumed, (idx, ch)) in line_text.char_indices().enumerate() {
-            if consumed == target_chars {
-                byte_offset = line_start + idx;
-                break;
-            }
-            byte_offset = line_start + idx + ch.len_utf8();
-        }
-
-        if target_chars == total_chars {
-            byte_offset = line_end;
-        }
-
-        Ok(byte_offset)
     }
 
     pub(super) async fn update_decorations(
@@ -371,7 +255,7 @@ impl SessionManager {
             "contentChanges": content_changes,
         });
 
-        let _ = self.ipc_manager.request("main", "textDocumentChanged", payload).await;
+        self.ipc_manager.request("main", "textDocumentChanged", payload).await.map_err(|e| e.to_string())?;
 
         Ok(())
     }

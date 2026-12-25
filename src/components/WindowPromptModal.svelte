@@ -55,7 +55,7 @@
         <button
           class="secondary"
           on:click={() => choose(prompt.cancelLabel)}
-          aria-label="Cancel prompt">{prompt.cancelLabel || 'Cancel'}</button
+          >{prompt.cancelLabel || 'Cancel'}</button
         >
       {/if}
       {#if prompt.secondaryLabel}

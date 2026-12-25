@@ -30,8 +30,7 @@ class ExtensionHost {
     // Set up message handlers
     this.setupMessageHandlers();
 
-    // Notify Tauri that we're ready to accept activation requests
-    // Send this BEFORE loading extensions so Rust knows we're connected
+    await this.extensionManager.discoverExtensions();
     console.error('[ExtensionHost] Sending ready signal...');
     try {
       await this.bridge.send('extension-host-ready', { ready: true });
@@ -41,7 +40,7 @@ class ExtensionHost {
     }
 
     // Load installed extensions
-    await this.extensionManager.loadExtensions();
+    await this.extensionManager.activateImmediateExtensions();
     console.log('[ExtensionHost] Extensions loaded');
 
     // Signal startup finished to trigger onStartupFinished activations

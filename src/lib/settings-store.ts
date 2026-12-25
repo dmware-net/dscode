@@ -9,6 +9,8 @@ export interface Settings {
     wordWrap: 'on' | 'off' | 'wordWrapColumn';
     lineNumbers: 'on' | 'off' | 'relative';
     minimap: boolean;
+    autoSave: boolean;
+    autoSaveDelay: number;
     rulers: number[];
   };
   theme: {
@@ -33,6 +35,8 @@ const defaultSettings: Settings = {
     wordWrap: 'off',
     lineNumbers: 'on',
     minimap: true,
+    autoSave: false,
+    autoSaveDelay: 1000,
     rulers: [],
   },
   theme: {
@@ -55,7 +59,8 @@ function loadSettings(): Settings {
   if (!stored) return defaultSettings;
 
   try {
-    return { ...defaultSettings, ...JSON.parse(stored) };
+    const saved = JSON.parse(stored);
+    return { ...defaultSettings, ...saved, editor: { ...defaultSettings.editor, ...saved.editor } };
   } catch (e) {
     console.error('[Settings] Failed to parse stored settings:', e);
     return defaultSettings;

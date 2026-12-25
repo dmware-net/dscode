@@ -25,6 +25,9 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { startupPhase } from './stores/startup';
   import { startupController } from './lib/startup/controller';
+  import { cleanupSession } from './stores/session';
+  import { startRecovery } from './lib/recovery';
+  import { toastStore } from './lib/error-handler';
   import { updateSplashVisibility } from './lib/startup/splash';
 
   $: theme = $settingsStore.theme.colorTheme;
@@ -32,7 +35,7 @@
   $: {
     const rootPath = $workspaceStore.rootPath;
     if (rootPath) {
-      const folderName = rootPath.split('/').pop() || rootPath.split('\\').pop() || rootPath;
+      const folderName = rootPath.split(/[\\/]/).pop() || rootPath;
       const title = `${folderName} - DSCode`;
       document.title = title;
       try {
@@ -50,7 +53,13 @@
     }
   }
 
+  import { listenForDebugEvents } from './lib/debug-session';
+  import { keybindingManager } from './lib/keybinding-manager';
+
   let shellState = createDefaultAppShellState();
+  let panelMounted = false;
+  let panelMaximized = false;
+  $: if (shellState.panelVisible) panelMounted = true;
 
   // Drive splash screen visibility from the startup state machine
   $: updateSplashVisibility($startupPhase);
@@ -71,8 +80,13 @@
   }
 
   onMount(() => {
+    startupController.markMounted();
     startupController.markShellReady();
     startupController.initializeSession();
+    const debugEvents = listenForDebugEvents().catch(error => console.warn('Debug events unavailable', error));
+    const recovery = startRecovery().catch((error) => {
+      toastStore.show({ type: 'error', message: `Session recovery unavailable: ${error}` });
+    });
     appShellController.initialize();
 
     const handleWindowError = (event: ErrorEvent) => {
@@ -87,12 +101,16 @@
     window.addEventListener('unhandledrejection', handleUnhandledRejection);
 
     return () => {
+      void debugEvents.then(stop => stop?.());
+      void recovery.then((stop) => stop?.());
       window.removeEventListener('error', handleWindowError);
       window.removeEventListener('unhandledrejection', handleUnhandledRejection);
     };
   });
 
   onDestroy(() => {
+    cleanupSession();
+    keybindingManager.destroy();
     appShellController.destroy();
   });
 </script>
@@ -113,18 +131,21 @@
     {/if}
 
     <div class="main-content">
-      <div class="editor-container" data-command-focus="editor">
+      <div class="editor-container" class:concealed={shellState.panelVisible && panelMaximized} data-command-focus="editor">
         <EditorArea />
       </div>
 
-      {#if shellState.panelVisible}
+      {#if shellState.panelVisible && !panelMaximized}
         <ResizeHandle direction="vertical" on:resize={handlePanelResize} />
+      {/if}
+      {#if panelMounted}
         <div
           class="panel-container"
+          class:concealed={!shellState.panelVisible}
           data-command-focus="panel"
-          style="height: {shellState.panelHeight}px;"
+          style:height={panelMaximized ? '100%' : `${shellState.panelHeight}px`}
         >
-          <PanelArea />
+          <PanelArea visible={shellState.panelVisible} bind:maximized={panelMaximized} />
         </div>
       {/if}
     </div>
@@ -172,12 +193,6 @@
     />
 
     <svelte:component
-      this={shellState.SymbolSearch}
-      visible={shellState.symbolSearchVisible}
-      onClose={() => appShellController.setOverlayVisibility('symbolSearchVisible', false)}
-    />
-
-    <svelte:component
       this={shellState.ExtensionGallery}
       visible={shellState.galleryVisible}
       onClose={() => appShellController.setOverlayVisibility('galleryVisible', false)}
@@ -194,6 +209,7 @@
 </main>
 
 <style>
+  .main-content > .concealed { display: none; }
   .app {
     display: flex;
     flex-direction: column;

@@ -1,4 +1,4 @@
-import { writable } from 'svelte/store';
+import { get, writable } from 'svelte/store';
 
 /**
  * STATE MACHINE: DocumentLifecycle
@@ -65,11 +65,38 @@ export function isDocumentDirty(state: DocumentState): boolean {
   return state === 'Dirty' || state === 'Saving';
 }
 
-export interface OpenFile {
-  path: string;
-  content: string;
-  state: DocumentState;
-  language: string;
+type WriteFile = (path: string, content: string) => Promise<void>;
+
+export class OpenFile {
+  state: DocumentState = 'Open';
+  revision = 0;
+  recovered = false;
+  private readModel?: () => string;
+  private replaceModel?: (text: string) => void;
+
+  constructor(public path: string, private text: string, public language: string) {}
+
+  get content() {
+    return this.readModel ? this.readModel() : this.text;
+  }
+
+  attach(read: () => string, replace: (text: string) => void) {
+    this.readModel = read;
+    this.replaceModel = replace;
+    this.text = '';
+  }
+
+  detach(text: string) {
+    this.readModel = undefined;
+    this.replaceModel = undefined;
+    this.text = text;
+  }
+
+  reload(text: string) {
+    this.revision++;
+    if (this.replaceModel) this.replaceModel(text);
+    else this.text = text;
+  }
 }
 
 export interface EditorTab {
@@ -84,22 +111,11 @@ interface EditorState {
   openFiles: Map<string, OpenFile>;
   tabs: EditorTab[];
   activeTabId: string | null;
+  otherTabId: string | null;
+  sideFocused: boolean;
   monacoInstance: any | null;
   autoSaveEnabled: boolean;
   autoSaveDelay: number;
-}
-
-function disposeModelForPath(path: string): void {
-  try {
-    const monaco = require('monaco-editor');
-    const uri = monaco.Uri.parse(`file://${path}`);
-    const model = monaco.editor.getModel(uri);
-    if (model) {
-      model.dispose();
-    }
-  } catch {
-    // Monaco not loaded yet, nothing to dispose
-  }
 }
 
 /** Derive tab isDirty from the OpenFile state for backward compatibility. */
@@ -108,26 +124,142 @@ function deriveTabDirty(tabs: EditorTab[], path: string, fileState: DocumentStat
   return tabs.map((t) => (t.path === path ? { ...t, isDirty: dirty } : t));
 }
 
-function createEditorStore() {
+export function createEditorStore() {
   const { subscribe, update } = writable<EditorState>({
     openFiles: new Map(),
     tabs: [],
     activeTabId: null,
+    otherTabId: null,
+    sideFocused: false,
     monacoInstance: null,
     autoSaveEnabled: false,
     autoSaveDelay: 1000,
   });
 
+  const pending = new Map<string, Promise<void>>();
+  const edits = new Set<(file: OpenFile) => void>();
+  const history: string[] = [];
+  let cursor = -1;
+  function visit(id: string) {
+    if (history[cursor] === id) return;
+    history.splice(cursor + 1);
+    history.push(id);
+    if (history.length > 100) history.shift();
+    cursor = history.length - 1;
+  }
+  const current = () => get({ subscribe });
+
+  function transition(file: OpenFile, next: DocumentState) {
+    if (file.state === next || current().openFiles.get(file.path) !== file) return;
+    update((state) => {
+      file.state = next;
+      state.tabs = deriveTabDirty(state.tabs, file.path, next);
+      return state;
+    });
+  }
+
+  function saveFile(path: string, write: WriteFile): Promise<void> {
+    const file = current().openFiles.get(path);
+    if (!file || file.state === 'Open') return Promise.resolve();
+    const previous = pending.get(path);
+    if (previous && file.state === 'Saving') return previous;
+
+    const run = async () => {
+      if (current().openFiles.get(path) !== file || file.state === 'Open') return;
+      const revision = file.revision;
+      const content = file.content;
+      transition(file, 'Saving');
+      try {
+        await write(path, content);
+        if (revision === file.revision) {
+          file.recovered = false;
+          transition(file, 'Open');
+        }
+      } catch (error) {
+        if (revision === file.revision) transition(file, 'Dirty');
+        throw error;
+      }
+    };
+    const task = (previous ? previous.then(run, run) : run()).finally(() => {
+      if (pending.get(path) === task) pending.delete(path);
+    });
+    pending.set(path, task);
+    return task;
+  }
+
   return {
     subscribe,
+    saveFile,
+    navigate(direction: -1 | 1) {
+      update((state) => {
+        for (let i = cursor + direction; i >= 0 && i < history.length; i += direction) {
+          if (history[i] !== state.activeTabId && state.openFiles.has(history[i])) {
+            cursor = i;
+            state.activeTabId = history[i];
+            break;
+          }
+        }
+        return state;
+      });
+    },
+    onEdit(listener: (file: OpenFile) => void) {
+      edits.add(listener);
+      return () => edits.delete(listener);
+    },
+    split(other?: string, side = false) {
+      update((state) => {
+        if (!state.otherTabId && state.activeTabId) {
+          state.otherTabId = other && state.openFiles.has(other) ? other : state.activeTabId;
+          state.sideFocused = side;
+        }
+        return state;
+      });
+    },
+    focusGroup(side: boolean, instance: any) {
+      update((state) => {
+        if (side !== state.sideFocused && state.otherTabId) {
+          [state.activeTabId, state.otherTabId] = [state.otherTabId, state.activeTabId];
+          state.sideFocused = side;
+        }
+        state.monacoInstance = instance;
+        if (state.activeTabId) visit(state.activeTabId);
+        return state;
+      });
+    },
+    join(primary: any) {
+      update((state) => {
+        state.otherTabId = null;
+        state.sideFocused = false;
+        state.monacoInstance = primary;
+        return state;
+      });
+    },
+    togglePin(id: string) {
+      update((state) => {
+        const tab = state.tabs.find((item) => item.id === id);
+        if (!tab) return state;
+        tab.isPinned = !tab.isPinned;
+        state.tabs.sort((a, b) => Number(b.isPinned) - Number(a.isPinned));
+        return state;
+      });
+    },
+    moveTab(id: string, target: string) {
+      update((state) => {
+        const from = state.tabs.findIndex((tab) => tab.id === id);
+        const to = state.tabs.findIndex((tab) => tab.id === target);
+        if (from < 0 || to < 0 || state.tabs[from].isPinned !== state.tabs[to].isPinned) return state;
+        const [tab] = state.tabs.splice(from, 1);
+        state.tabs.splice(to, 0, tab);
+        return state;
+      });
+    },
     openFile: (path: string, content: string, language: string = 'typescript') => {
       update((state) => {
         const id = path;
-        const label = path.split('/').pop() || path;
-
-        state.openFiles.set(path, { path, content, state: 'Open', language });
+        const label = path.split(/[\\/]/).pop() || path;
 
         if (!state.tabs.find((t) => t.id === id)) {
+          state.openFiles.set(path, new OpenFile(path, content, language));
           state.tabs.push({
             id,
             path,
@@ -138,6 +270,7 @@ function createEditorStore() {
         }
 
         state.activeTabId = id;
+        visit(id);
 
         return state;
       });
@@ -156,28 +289,24 @@ function createEditorStore() {
           return state;
         }
 
-        // Transition to Closing
-        if (file) {
-          state.openFiles.set(tab.path, { ...file, state: 'Closing' });
-        }
-
-        // Transition to Closed: dispose model and remove
+        if (file) file.state = 'Closed';
         state.openFiles.delete(tab.path);
         state.tabs.splice(index, 1);
-
-        disposeModelForPath(tab.path);
+        if (state.otherTabId === tabId) state.otherTabId = null;
 
         if (state.activeTabId === tabId) {
-          if (state.tabs.length > 0) {
+          if (state.otherTabId) {
+            state.activeTabId = state.otherTabId;
+            state.otherTabId = null;
+          } else if (state.tabs.length > 0) {
             const newActiveTab = state.tabs[Math.max(0, index - 1)];
             state.activeTabId = newActiveTab.id;
           } else {
             state.activeTabId = null;
-            if (state.monacoInstance) {
-              state.monacoInstance.setValue('');
-            }
           }
         }
+        if (!state.otherTabId) state.sideFocused = false;
+        if (state.activeTabId) visit(state.activeTabId);
 
         return state;
       });
@@ -189,6 +318,7 @@ function createEditorStore() {
         if (!tab) return state;
 
         state.activeTabId = tabId;
+        visit(tabId);
 
         // Note: Monaco editor will be updated reactively by the EditorArea component
 
@@ -196,43 +326,10 @@ function createEditorStore() {
       });
     },
 
-    markDirty: (path: string) => {
-      update((state) => {
-        const file = state.openFiles.get(path);
-        if (file && (file.state === 'Open' || file.state === 'Saving')) {
-          state.openFiles.set(path, { ...file, state: 'Dirty' });
-        }
-
-        state.tabs = deriveTabDirty(state.tabs, path, 'Dirty');
-
-        return state;
-      });
-    },
-
-    markClean: (path: string) => {
-      update((state) => {
-        const file = state.openFiles.get(path);
-        if (file && (file.state === 'Dirty' || file.state === 'Saving')) {
-          state.openFiles.set(path, { ...file, state: 'Open' });
-        }
-
-        state.tabs = deriveTabDirty(state.tabs, path, 'Open');
-
-        return state;
-      });
-    },
-
-    markSaving: (path: string) => {
-      update((state) => {
-        const file = state.openFiles.get(path);
-        if (file && file.state === 'Dirty') {
-          state.openFiles.set(path, { ...file, state: 'Saving' });
-        }
-
-        state.tabs = deriveTabDirty(state.tabs, path, 'Saving');
-
-        return state;
-      });
+    markDirty: (file: OpenFile) => {
+      file.revision++;
+      transition(file, 'Dirty');
+      for (const listener of edits) listener(file);
     },
 
     setMonacoInstance: (instance: any) => {
@@ -242,12 +339,11 @@ function createEditorStore() {
       });
     },
 
-    updateContent: (path: string, content: string) => {
+    reload: (path: string, content: string) => {
+      const file = current().openFiles.get(path);
+      if (!file || file.state !== 'Open' || file.content === content) return;
       update((state) => {
-        const file = state.openFiles.get(path);
-        if (file) {
-          state.openFiles.set(path, { ...file, content });
-        }
+        file.reload(content);
         return state;
       });
     },
@@ -266,76 +362,30 @@ function createEditorStore() {
       });
     },
 
-    saveAll: async (saveFn: (path: string, content: string) => Promise<void>) => {
-      let state: EditorState;
-      const unsubscribe = subscribe((s) => {
-        state = s;
-      });
-
-      const dirtyFiles = Array.from(state!.openFiles.entries()).filter(([_, file]) =>
-        isDocumentDirty(file.state)
-      );
-
-      for (const [path, file] of dirtyFiles) {
+    saveAll: async (write: WriteFile) => {
+      const failures: string[] = [];
+      for (const file of Array.from(current().openFiles.values())) {
+        if (current().openFiles.get(file.path) !== file || !isDocumentDirty(file.state)) continue;
         try {
-          // Transition to Saving
-          update((s) => {
-            const f = s.openFiles.get(path);
-            if (f && f.state === 'Dirty') s.openFiles.set(path, { ...f, state: 'Saving' });
-            s.tabs = deriveTabDirty(s.tabs, path, 'Saving');
-            return s;
-          });
-
-          await saveFn(path, file.content);
-
-          // Transition to Open on success
-          update((s) => {
-            const f = s.openFiles.get(path);
-            if (f) s.openFiles.set(path, { ...f, state: 'Open' });
-            s.tabs = deriveTabDirty(s.tabs, path, 'Open');
-            return s;
-          });
+          await saveFile(file.path, write);
         } catch (error) {
-          // Transition back to Dirty on failure
-          update((s) => {
-            const f = s.openFiles.get(path);
-            if (f && f.state === 'Saving') s.openFiles.set(path, { ...f, state: 'Dirty' });
-            s.tabs = deriveTabDirty(s.tabs, path, 'Dirty');
-            return s;
-          });
-          console.error(`Failed to save ${path}:`, error);
+          failures.push(`${file.path}: ${error}`);
         }
       }
-
-      unsubscribe();
+      if (failures.length) throw new Error(failures.join('\n'));
     },
 
-    navigateToLine: (line: number, column: number = 1) => {
-      let state: EditorState;
-      const unsubscribe = subscribe((s) => {
-        state = s;
+    navigateToLine: (line: number, column = 1, length = 0) => {
+      const editor = current().monacoInstance;
+      if (!editor?.getModel()) return;
+      editor.setSelection({
+        startLineNumber: line,
+        startColumn: column,
+        endLineNumber: line,
+        endColumn: column + length,
       });
-
-      if (state!.monacoInstance) {
-        // Reveal the line in the center
-        state!.monacoInstance.revealLineInCenter(line);
-
-        // Set cursor position
-        state!.monacoInstance.setPosition({ lineNumber: line, column });
-
-        // Focus the editor
-        state!.monacoInstance.focus();
-
-        // Optionally, select the whole line for highlighting
-        state!.monacoInstance.setSelection({
-          startLineNumber: line,
-          startColumn: 1,
-          endLineNumber: line,
-          endColumn: state!.monacoInstance.getModel()?.getLineMaxColumn(line) || 1,
-        });
-      }
-
-      unsubscribe();
+      editor.revealLineInCenter(line);
+      editor.focus();
     },
   };
 }

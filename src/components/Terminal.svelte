@@ -9,6 +9,7 @@
   import '@xterm/xterm/css/xterm.css';
 
   export let terminalId: string;
+  export let initialCommand: string | undefined = undefined;
   export let onClose: (() => void) | undefined = undefined;
   export let visible: boolean = true;
 
@@ -19,6 +20,9 @@
   let unlistenClosed: (() => void) | null = null;
   let resizeObserver: ResizeObserver | null = null;
   let closedByBackend = false;
+  let disposed = false;
+  let opened = false;
+  let frame = 0;
   let settingsUnsubscribe: (() => void) | null = null;
 
   function getTerminalTheme(_theme: string): Record<string, string> {
@@ -31,11 +35,14 @@
     };
   }
 
-  $: if (visible && fitAddon && terminal) {
-    setTimeout(() => {
-      fitAddon?.fit();
-      terminal?.focus();
-    }, 0);
+  $: if (visible && opened) {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      if (visible && !disposed) {
+        fitAddon?.fit();
+        terminal?.focus();
+      }
+    });
   }
 
   onMount(async () => {
@@ -68,18 +75,10 @@
         terminal.write(event.payload.data);
       }
     });
+    if (disposed) return unlistenData();
 
     // Open terminal in container
     terminal.open(terminalContainer);
-
-    // Fit terminal to container with a small delay to ensure layout is complete
-    setTimeout(() => {
-      fitAddon?.fit();
-      // Signal backend that we're ready to receive data
-      invoke('terminal_ready', { terminalId }).catch((err) => {
-        console.error('Failed to signal terminal ready:', err);
-      });
-    }, 10);
 
     unlistenClosed = await listen(`terminal-closed:${terminalId}`, () => {
       closedByBackend = true;
@@ -87,6 +86,17 @@
         onClose();
       }
     });
+    if (disposed) return unlistenClosed();
+    opened = true;
+    try {
+      await invoke('terminal_ready', { terminalId });
+      if (!disposed && initialCommand) {
+        await invoke('write_to_terminal', { terminalId, data: `${initialCommand}\r` });
+      }
+    } catch (err) {
+      if (!disposed) terminal.writeln(`Terminal startup failed: ${err}`);
+    }
+    if (disposed) return;
 
     // Handle user input
     terminal.onData((data) => {
@@ -101,7 +111,7 @@
 
     // Handle terminal resize
     resizeObserver = new ResizeObserver(() => {
-      if (fitAddon && terminal) {
+      if (visible && fitAddon && terminal) {
         fitAddon.fit();
 
         // Notify backend of resize
@@ -117,11 +127,11 @@
 
     resizeObserver.observe(terminalContainer);
 
-    // Focus terminal
-    terminal.focus();
   });
 
   onDestroy(() => {
+    disposed = true;
+    cancelAnimationFrame(frame);
     if (unlistenData) {
       unlistenData();
     }

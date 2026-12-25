@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onDestroy } from 'svelte';
   import { settingsStore, type Settings } from '../lib/settings-store';
   import { showConfirmPrompt } from '../stores/windowPrompt';
   import { focusTrap } from '../lib/focus-trap';
@@ -14,10 +14,8 @@
 
   const tabKeys: Array<'editor' | 'theme' | 'terminal' | 'git'> = ['editor', 'theme', 'terminal', 'git'];
 
-  onMount(() => {
-    settingsUnsubscribe = settingsStore.subscribe((s) => {
-      settings = JSON.parse(JSON.stringify(s));
-    });
+  settingsUnsubscribe = settingsStore.subscribe((s) => {
+    settings = JSON.parse(JSON.stringify(s));
   });
 
   onDestroy(() => {
@@ -200,6 +198,20 @@
                 <span>Show Minimap</span>
               </label>
             </div>
+            <div class="setting-group">
+              <label class="checkbox-label">
+                <input type="checkbox" bind:checked={settings.editor.autoSave} />
+                <span>Auto Save after a delay</span>
+              </label>
+            </div>
+            {#if settings.editor.autoSave}
+              <div class="setting-group">
+                <label>
+                  <span>Auto Save delay (ms)</span>
+                  <input type="number" min="100" step="100" bind:value={settings.editor.autoSaveDelay} />
+                </label>
+              </div>
+            {/if}
           {:else if activeTab === 'theme'}
             <h3>Theme Settings</h3>
 

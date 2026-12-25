@@ -3,7 +3,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { open } from '@tauri-apps/plugin-dialog';
   import { workspaceStore } from '../stores/workspace';
-  import { editorStore } from '../stores/editor';
+  import { openDocument } from '../lib/open-document';
   import { addWorkspaceFolder } from '../stores/session';
   import VirtualList from './VirtualList.svelte';
   import type { VirtualListOptions } from './VirtualList.svelte';
@@ -200,9 +200,7 @@
 
   async function openFile(path: string) {
     try {
-      const content = await invoke<string>('read_file', { path });
-      const language = await invoke<string>('get_file_language', { path });
-      editorStore.openFile(path, content, language);
+      await openDocument(path);
     } catch (error) {
       console.error('Failed to open file:', error);
     }

@@ -27,6 +27,8 @@
   let branchSwitcherVisible = false;
   let fileChangeUnlisten: (() => void) | null = null;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let request = 0;
+  let disposed = false;
 
   // Debounce time for file change events (ms)
   const DEBOUNCE_MS = 500;
@@ -45,13 +47,14 @@
     }, DEBOUNCE_MS);
   }
 
-  $: if ($workspaceStore.rootPath) {
-    loadGitStatus();
+  $: root = $workspaceStore.rootPath;
+  $: if (root !== undefined) {
+    gitStatus = null;
+    commitMessage = '';
+    void loadGitStatus();
   }
 
   onMount(() => {
-    loadGitStatus();
-
     // Listen for file changes instead of polling
     listen('file-changed', (event: any) => {
       const { path } = event.payload;
@@ -61,9 +64,11 @@
       }
     })
       .then((unlisten) => {
+        if (disposed) return unlisten();
         fileChangeUnlisten = unlisten;
       })
       .catch((e) => {
+        if (disposed) return;
         console.error('[GitView] Failed to set up file watcher:', e);
         // Fallback to polling if file watching fails
         const interval = setInterval(loadGitStatus, 5000);
@@ -72,6 +77,8 @@
   });
 
   onDestroy(() => {
+    disposed = true;
+    request++;
     // Clean up event listener
     if (fileChangeUnlisten) {
       fileChangeUnlisten();
@@ -85,8 +92,10 @@
   });
 
   async function loadGitStatus() {
+    const id = ++request;
     const rootPath = $workspaceStore.rootPath;
     if (!rootPath) {
+      loading = false;
       error = 'No workspace folder opened';
       return;
     }
@@ -94,12 +103,14 @@
     try {
       loading = true;
       error = null;
-      gitStatus = await invoke<GitStatus>('git_status', { repoPath: rootPath });
+      const result = await invoke<GitStatus>('git_status', { repoPath: rootPath });
+      if (id === request && rootPath === $workspaceStore.rootPath) gitStatus = result;
     } catch (e) {
+      if (id !== request) return;
       error = e as string;
       gitStatus = null;
     } finally {
-      loading = false;
+      if (id === request) loading = false;
     }
   }
 
@@ -229,6 +240,7 @@
       });
       console.log('[Git] Pull:', result);
       await loadGitStatus();
+      return true;
     } catch (e) {
       console.error('[Git] Pull failed:', e);
       error = `Pull failed: ${e}`;
@@ -237,8 +249,8 @@
 
   async function handleSync() {
     // Pull then push
-    await handlePull();
-    await handlePush();
+    const root = $workspaceStore.rootPath;
+    if (await handlePull() && root === $workspaceStore.rootPath) await handlePush();
   }
 
   async function discardFile(filePath: string) {
@@ -269,43 +281,15 @@
     if (!rootPath) return;
 
     try {
-      const _diff = await invoke<{
-        old_path: string;
-        new_path: string;
-        diff_text: string;
-        additions: number;
-        deletions: number;
-      }>('git_get_diff', {
+      const [originalContent, source] = await invoke<[string, string]>('git_diff_sources', {
         repoPath: rootPath,
         filePath,
         staged,
       });
 
-      let originalContent = '';
-      let modifiedContent = '';
-
-      try {
-        modifiedContent = await invoke<string>('read_file', { path: filePath });
-      } catch {
-        modifiedContent = '';
-      }
-
-      if (staged) {
-        try {
-          originalContent = await invoke<string>('git_get_file_at_head', {
-            repoPath: rootPath,
-            filePath,
-          });
-        } catch {
-          originalContent = '';
-        }
-      } else {
-        try {
-          originalContent = await invoke<string>('read_file', { path: `${rootPath}/${filePath}` });
-        } catch {
-          originalContent = '';
-        }
-      }
+      const deleted = unstagedChanges.some((c) => c.path === filePath && c.status === 'deleted');
+      const modifiedContent = staged ? source : deleted ? '' : await invoke<string>('read_file', { path: source });
+      if (rootPath !== $workspaceStore.rootPath) return;
 
       const ext = filePath.split('.').pop() || '';
       const langMap: Record<string, string> = {

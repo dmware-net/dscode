@@ -261,7 +261,30 @@ impl ExtensionContributes {
         if value.is_null() {
             return Self::default();
         }
-        serde_json::from_value(value.clone()).unwrap_or_default()
+        if let Ok(all) = serde_json::from_value(value.clone()) {
+            return all;
+        }
+        let mut accepted = serde_json::Map::new();
+        if let Some(fields) = value.as_object() {
+            for (name, field) in fields {
+                let mut field = field.clone();
+                if name == "commands" {
+                    if let Some(items) = field.as_array_mut() {
+                        for item in items.iter_mut() {
+                            if item["icon"].is_string() {
+                                item.as_object_mut().unwrap().remove("icon");
+                            }
+                        }
+                        items.retain(|item| serde_json::from_value::<CommandContribution>(item.clone()).is_ok());
+                    }
+                }
+                let single = serde_json::json!({(name): &field});
+                if serde_json::from_value::<Self>(single).is_ok() {
+                    accepted.insert(name.clone(), field);
+                }
+            }
+        }
+        serde_json::from_value(Value::Object(accepted)).unwrap_or_default()
     }
 
     pub fn all_command_ids(&self) -> Vec<String> {
@@ -301,5 +324,22 @@ impl ExtensionContributes {
         }
 
         events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_manifest_fields_do_not_hide_commands_and_languages() {
+        let manifest = serde_json::json!({
+            "configuration": [{"title": "Settings"}],
+            "commands": [{"command":"sample.run","title":"Run Sample","icon":"$(play)"}, {}],
+            "languages": [{"id":"sample","extensions":[".sample"]}]
+        });
+        let parsed = ExtensionContributes::from_json(&manifest);
+        assert_eq!(parsed.commands[0].title, "Run Sample");
+        assert_eq!(parsed.activation_events(), ["onCommand:sample.run", "onLanguage:sample"]);
     }
 }

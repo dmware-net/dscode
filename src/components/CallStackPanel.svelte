@@ -1,30 +1,21 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { callStack } from '../lib/stores';
+  import { selectedFrame, selectFrame, logDebug } from '../lib/debug-session';
   import type { StackFrame } from '../lib/types';
 
   let frames: StackFrame[] = [];
-  let selectedFrameId: number | null = null;
   let callStackUnsubscribe: (() => void) | null = null;
 
   onMount(() => {
     callStackUnsubscribe = callStack.subscribe((stack) => {
       frames = stack;
-      if (stack.length > 0 && selectedFrameId === null) {
-        selectedFrameId = stack[0].id;
-      }
     });
   });
 
   onDestroy(() => {
     if (callStackUnsubscribe) callStackUnsubscribe();
   });
-
-  function selectFrame(frame: StackFrame) {
-    selectedFrameId = frame.id;
-    // In a real implementation, would emit event to update editor position
-    console.log('[CallStack] Selected frame:', frame);
-  }
 
   function _getFrameLabel(frame: StackFrame): string {
     if (frame.source?.name) {
@@ -58,8 +49,8 @@
         {#each frames as frame, index}
           <button
             class="stack-frame"
-            class:selected={selectedFrameId === frame.id}
-            on:click={() => selectFrame(frame)}
+            class:selected={$selectedFrame === frame.id}
+            on:click={() => selectFrame(frame).catch(error => logDebug(`Error: ${error}`))}
           >
             <div class="frame-header">
               <span class="frame-index">{index}</span>

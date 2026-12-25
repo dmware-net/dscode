@@ -2,10 +2,18 @@
   import { onMount, onDestroy } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
-  import { editorStore, isDocumentDirty } from '../stores/editor';
+  import { editorStore, isDocumentDirty, type OpenFile } from '../stores/editor';
+  import { useAutoSave } from '../lib/composables/useAutoSave';
+  import { documentReady, syncDocument, syncActiveEditors } from '../lib/document-sync';
+  import { get } from 'svelte/store';
+  import { installedExtensions } from '../stores/session';
+  import { contributedLanguage } from '../lib/language-features/associations';
+  import { restoreExtensionDiagnostics } from '../lib/language-features/monaco-conversions';
+  import { startupPhase } from '../stores/startup';
   import { settingsStore } from '../lib/settings-store';
   import { debugStore } from '../stores/debug';
-  import { File, FileCode, FileJson, FileText } from 'lucide-svelte';
+  import { File, FileCode, FileJson, FileText, Columns2, Pin, X } from 'lucide-svelte';
+  import ResizeHandle from './ResizeHandle.svelte';
   import { initializeMonaco } from '../main';
   import ContextMenu from './ContextMenu.svelte';
   import { systemCommands } from '../lib/contracts/commands';
@@ -16,22 +24,25 @@
   let editorContainer: HTMLDivElement;
   let editorTabsContainer: HTMLDivElement;
   let editor: any = null;
+  let sideEditor: any = null;
+  let sideContainer: HTMLDivElement;
+  let panes: HTMLDivElement;
+  let leftWidth = 50;
+  let dragging: string | null = null;
+  const sideViews = new Map<string, any>();
   let monaco: any = null;
   let fileWatchUnlisten: (() => void) | null = null;
-  let isProgrammaticChange = false;
-  let autoSaveTimeout: number | null = null;
+  const autoSave = useAutoSave(saveFile);
   let monacoLoading = true;
-  let breakpointDecorations: string[] = [];
+  const breakpointDecorations = new WeakMap<object, string[]>();
   const decorationCache = new Map<string, Map<string, any[]>>();
-  const decorationHandles = new Map<string, string[]>();
+  const decorationHandles = new WeakMap<object, Map<string, string[]>>();
   let decorationsListener: ((event: Event) => void) | null = null;
-  let lastActivePath: string | null = null;
   let settingsUnsubscribe: (() => void) | null = null;
   let debugUnsubscribe: (() => void) | null = null;
   let watchedFiles = new Set<string>();
-  const modelCache = new Map<string, any>();
+  const modelCache = new Map<string, { file: OpenFile; model: any; dispose: () => void; dirty: boolean; saved: () => void }>();
   const viewStates = new Map<string, any>();
-  const documentVersions: Record<string, number> = {};
 
   // Context menu state
   let contextMenuVisible = false;
@@ -41,34 +52,160 @@
 
   $: tabs = $editorStore.tabs;
   $: activeTabId = $editorStore.activeTabId;
+  $: otherId = $editorStore.otherTabId;
+  $: sideFocused = $editorStore.sideFocused;
+  $: leftId = sideFocused ? otherId : activeTabId;
+  $: rightId = sideFocused ? activeTabId : otherId;
   $: activeTab = tabs.find((t) => t.id === activeTabId);
   $: activeFile = activeTab ? $editorStore.openFiles.get(activeTab.path) : null;
-  $: breadcrumbs = activeTab ? activeTab.path.split('/').filter(Boolean) : [];
+  $: breadcrumbs = activeTab ? activeTab.path.split(/[\\/]/).filter(Boolean) : [];
 
-  function getOrCreateModel(path: string, content: string, language: string): any {
-    const uri = monaco.Uri.parse(`file://${path}`);
-    let model = monaco.editor.getModel(uri);
-    if (!model) {
-      model = monaco.editor.createModel(content, language, uri);
+  function getOrCreateModel(file: OpenFile) {
+    const path = file.path;
+    const cached = modelCache.get(path);
+    if (cached?.file === file) return cached.model;
+    const uri = monaco.Uri.file(path);
+    const model = monaco.editor.getModel(uri) ?? monaco.editor.createModel(file.content, file.language, uri);
+    restoreExtensionDiagnostics(path);
+    let sync: ReturnType<typeof syncDocument> | undefined;
+    const stopSync = startupPhase.subscribe((phase) => {
+      if (phase === 'Ready' && !sync) {
+        const language = contributedLanguage(path, get(installedExtensions));
+        if (language) {
+          if (!monaco.languages.getLanguages().some((item: {id: string}) => item.id === language.id)) {
+            monaco.languages.register(language);
+          }
+          file.language = language.id;
+          if (model.getLanguageId() !== language.id) monaco.editor.setModelLanguage(model, language.id);
+        }
+        sync = syncDocument(path, model, isDocumentDirty(file.state));
+        void documentReady(path)?.then(() => {
+          if (!model.isDisposed()) return invoke('trigger_language_activation', {languageId: model.getLanguageId()});
+        })
+          .catch(error => console.warn('Language activation failed', error));
+      }
+    });
+    let reloading = false;
+    file.attach(() => model.getValue(), (text) => {
+      reloading = true;
+      try {
+        model.setValue(text);
+        sync?.saved();
+      } finally {
+        reloading = false;
+      }
+    });
+    const listener = model.onDidChangeContent(() => {
+      if (reloading) return;
+      editorStore.markDirty(file);
+      if ($editorStore.autoSaveEnabled && !file.recovered) autoSave.schedule(path, $editorStore.autoSaveDelay);
+    });
+    modelCache.set(path, {
+      file, model, dirty: isDocumentDirty(file.state), saved: () => sync?.saved(),
+      dispose() {
+        decorationCache.delete(path);
+        autoSave.cancel(path);
+        listener.dispose();
+        stopSync();
+        sync?.dispose();
+        if (editor.getModel() === model) editor.setModel(null);
+        if (sideEditor?.getModel() === model) sideEditor.setModel(null);
+        file.detach(file.state === 'Closed' ? '' : model.getValue());
+        viewStates.delete(uri.toString());
+        sideViews.delete(uri.toString());
+        model.dispose();
+      },
+    });
+    updateBreakpoints(path, model);
+    for (const [key, entries] of decorationCache.get(path) ?? []) {
+      applyDecorationKey(model, key, entries);
     }
     return model;
   }
 
-  // Update editor when active file changes
-  $: if (editor && monaco && activeFile && activeTab) {
-    const model = getOrCreateModel(activeTab.path, activeFile.content, activeFile.language);
-    const currentModel = editor.getModel();
-    if (currentModel !== model) {
-      const savedViewState = editor.saveViewState();
-      if (currentModel) {
-        viewStates.set(currentModel.uri.toString(), savedViewState);
+  $: for (const [path, entry] of modelCache) {
+    if ($editorStore.openFiles.get(path) !== entry.file) {
+      entry.dispose();
+      modelCache.delete(path);
+    } else {
+      if (entry.dirty && entry.file.state === 'Open') {
+        autoSave.cancel(path);
+        entry.saved();
       }
-      editor.setModel(model);
-      const cached = viewStates.get(model.uri.toString());
-      if (cached) {
-        editor.restoreViewState(cached);
-      }
+      entry.dirty = isDocumentDirty(entry.file.state);
     }
+  }
+
+  function showModel(instance: any, id: string | null, views: Map<string, any>) {
+    const file = id && $editorStore.openFiles.get(id);
+    const model = file ? getOrCreateModel(file) : null;
+    const currentModel = instance.getModel();
+    if (currentModel !== model) {
+      if (currentModel) {
+        views.set(currentModel.uri.toString(), instance.saveViewState());
+      }
+      instance.setModel(model);
+      const cached = model && views.get(model.uri.toString());
+      if (cached) instance.restoreViewState(cached);
+    }
+  }
+
+  $: if (editor && monaco && $editorStore.openFiles) {
+    showModel(editor, leftId, viewStates);
+    if (rightId && sideContainer) {
+      if (!sideEditor) {
+        sideEditor = monaco.editor.create(sideContainer, {
+          ...editor.getRawOptions(), model: null, automaticLayout: true,
+        });
+        registerCommands(sideEditor);
+        sideEditor.onDidFocusEditorWidget(() => editorStore.focusGroup(true, sideEditor));
+        sideEditor.onDidChangeCursorSelection((event: any) => {
+          if (sideFocused) emitSelectionChanged(event);
+        });
+        sideEditor.onDidScrollChange(() => {
+          if (sideFocused) emitVisibleRangesChanged(sideEditor);
+        });
+      }
+      showModel(sideEditor, rightId, sideViews);
+    } else if (sideEditor) {
+      sideEditor.dispose();
+      sideEditor = null;
+      sideViews.clear();
+    }
+    const focused = sideFocused && sideEditor ? sideEditor : editor;
+    if ($editorStore.monacoInstance !== focused) editorStore.setMonacoInstance(focused);
+  }
+
+  $: if (editor && $startupPhase === 'Ready') {
+    const instance = sideFocused ? sideEditor : editor;
+    void syncActiveEditors(activeTabId, otherId).then(current => {
+      if (!current || !instance || !activeTab || instance.getModel() !== modelCache.get(activeTab.path)?.model) return;
+      const selections = instance.getSelections();
+      if (selections?.length) emitSelectionChanged({selection: selections[0], secondarySelections: selections.slice(1)});
+      emitVisibleRangesChanged(instance);
+    }).catch(error => console.warn('Editor focus sync failed', error));
+  }
+
+  function toggleSplit() {
+    if (otherId) editorStore.join(editor);
+    else editorStore.split();
+  }
+
+  function registerCommands(instance: any) {
+    registerMouseHandlers(instance);
+    const ctrl = monaco.KeyMod.CtrlCmd;
+    const key = monaco.KeyCode;
+    instance.addCommand(ctrl | key.KeyS, () => {
+      if (activeTab) void saveFile(activeTab.path);
+    });
+    instance.addCommand(monaco.KeyMod.chord(ctrl | key.KeyK, key.KeyS), saveAllFiles);
+    instance.addCommand(ctrl | monaco.KeyMod.Shift | key.KeyS, saveAllFiles);
+    instance.addCommand(ctrl | key.Backslash, toggleSplit);
+    instance.addCommand(ctrl | key.Digit1, () => editor.focus());
+    instance.addCommand(ctrl | key.Digit2, () => sideEditor?.focus());
+    instance.addCommand(ctrl | key.KeyW, () => {
+      if (activeTab) void handleTabClose(null, activeTab.id);
+    });
   }
 
   onMount(async () => {
@@ -138,8 +275,7 @@
 
     // Configure Monaco Editor
     editor = monaco.editor.create(editorContainer, {
-      value: '',
-      language: 'typescript',
+      model: null,
       theme: getMonacoTheme(currentSettings.theme.colorTheme),
       automaticLayout: true,
       fontSize: currentSettings.editor.fontSize,
@@ -194,6 +330,9 @@
 
     // Store Monaco instance in store
     editorStore.setMonacoInstance(editor);
+    editor.onDidFocusEditorWidget(() => editorStore.focusGroup(false, editor));
+    registerCommands(editor);
+    performance.mark('dscode-editor-ready');
 
     // Initialize language features manager
     try {
@@ -206,9 +345,20 @@
     // Subscribe to settings changes and update editor
     settingsUnsubscribe = settingsStore.subscribe((settings) => {
       if (!editor) return;
+      const delay = Math.max(100, settings.editor.autoSaveDelay || 1000);
+      if (settings.editor.autoSave !== $editorStore.autoSaveEnabled || delay !== $editorStore.autoSaveDelay) {
+        autoSave.clear();
+        editorStore.setAutoSave(settings.editor.autoSave);
+        editorStore.setAutoSaveDelay(delay);
+        if (settings.editor.autoSave) {
+          for (const file of $editorStore.openFiles.values()) {
+            if (file.state === 'Dirty' && !file.recovered) autoSave.schedule(file.path, delay);
+          }
+        }
+      }
 
       // Update editor options
-      editor.updateOptions({
+      const options = {
         fontSize: settings.editor.fontSize,
         fontFamily: settings.editor.fontFamily,
         tabSize: settings.editor.tabSize,
@@ -219,57 +369,76 @@
           enabled: settings.editor.minimap,
         },
         rulers: settings.editor.rulers,
-      });
+      };
+      editor.updateOptions(options);
+      sideEditor?.updateOptions(options);
 
       // Update theme
       const monacoTheme = getMonacoTheme(settings.theme.colorTheme);
       monaco.editor.setTheme(monacoTheme);
     });
 
-    // Subscribe to breakpoint changes and update decorations
-    debugUnsubscribe = debugStore.subscribe((debugState) => {
-      if (!editor || !activeTab) return;
-
-      const fileBreakpoints = debugState.breakpoints.get(activeTab.path) || [];
-
-      // Create decorations for breakpoints
-      const decorations = fileBreakpoints.map((bp) => ({
-        range: new monaco.Range(bp.line, 1, bp.line, 1),
-        options: {
-          isWholeLine: false,
-          glyphMarginClassName: bp.enabled ? 'breakpoint-glyph' : 'breakpoint-glyph-disabled',
-          glyphMarginHoverMessage: { value: bp.enabled ? 'Breakpoint' : 'Disabled breakpoint' },
-        },
-      }));
-
-      // Update decorations
-      breakpointDecorations = editor.deltaDecorations(breakpointDecorations, decorations);
+    debugUnsubscribe = debugStore.subscribe(() => {
+      for (const [path, { model }] of modelCache) updateBreakpoints(path, model);
     });
 
-    // Add glyph margin click handler for toggling breakpoints
-    editor.onMouseDown((e: any) => {
-      const target = e.target;
-      if (target.type === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN) {
-        if (activeTab) {
-          const lineNumber = target.position.lineNumber;
-          debugStore.toggleBreakpoint(activeTab.path, lineNumber);
+    decorationsListener = (event: Event) => {
+      handleDecorationEvent(event as CustomEvent<any>);
+    };
+    window.addEventListener(WindowEventName.editorDecorations, decorationsListener);
 
-          // Sync with backend
-          syncBreakpointsWithBackend(activeTab.path);
-        }
-      }
+    fileWatchUnlisten = await listen('file-changed', async (event: any) => {
+      await handleFileChanged(event.payload.path);
+    });
+
+    editor.onDidChangeCursorSelection((e: any) => {
+      if (!sideFocused) emitSelectionChanged(e);
+    });
+    editor.onDidScrollChange(() => {
+      if (!sideFocused) emitVisibleRangesChanged(editor);
+    });
+  });
+
+  function updateBreakpoints(path: string, model: any) {
+    const decorations = debugStore.getBreakpoints(path).map((bp) => ({
+      range: new monaco.Range(bp.line, 1, bp.line, 1),
+      options: {
+        isWholeLine: false,
+        glyphMarginClassName: bp.enabled ? 'breakpoint-glyph' : 'breakpoint-glyph-disabled',
+        glyphMarginHoverMessage: { value: bp.enabled ? 'Breakpoint' : 'Disabled breakpoint' },
+      },
+    }));
+
+    breakpointDecorations.set(model, model.deltaDecorations(breakpointDecorations.get(model) ?? [], decorations));
+  }
+
+  function registerMouseHandlers(instance: any) {
+    const currentFile = () => {
+      const model = instance.getModel();
+      for (const entry of modelCache.values()) if (entry.model === model) return entry.file;
+    };
+    instance.onMouseDown((e: any) => {
+      const target = e.target;
+      if (!e.event.leftButton || !target.position || target.type !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN) return;
+      const file = currentFile();
+      if (!file) return;
+      debugStore.toggleBreakpoint(file.path, target.position.lineNumber);
+      syncBreakpointsWithBackend(file.path);
     });
 
     // Handle context menu (right-click)
-    editor.onContextMenu((e: any) => {
+    instance.onContextMenu((e: any) => {
       e.event.preventDefault();
+      const file = currentFile();
+      if (!file) return;
+      instance.focus();
 
       // Get editor selection state
-      const selection = editor.getSelection();
+      const selection = instance.getSelection();
       const hasSelection = selection && !selection.isEmpty();
 
       // Get file extension
-      const fileExt = activeTab?.path.split('.').pop();
+      const fileExt = file.path.split('.').pop();
 
       // Build context menu context
       contextMenuContext = {
@@ -277,9 +446,9 @@
         editor_focused: true,
         explorer_focused: false,
         resource_extension: fileExt,
-        resource_path: activeTab?.path,
-        language_id: activeFile?.language,
-        in_debug_mode: false,
+        resource_path: file.path,
+        language_id: file.language,
+        in_debug_mode: !!$debugStore.activeSessionId,
       };
 
       // Show context menu at mouse position
@@ -288,103 +457,7 @@
       contextMenuVisible = true;
     });
 
-    // Listen for content changes
-    editor.onDidChangeModelContent((e: any) => {
-      if (activeTab) {
-        const content = editor.getValue();
-        editorStore.updateContent(activeTab.path, content);
-        editorStore.markDirty(activeTab.path);
-
-        if (!isProgrammaticChange) {
-          const changes = e.changes.map((change: any) => ({
-            range: change.range
-              ? {
-                  start: {
-                    line: change.range.startLineNumber - 1,
-                    character: change.range.startColumn - 1,
-                  },
-                  end: {
-                    line: change.range.endLineNumber - 1,
-                    character: change.range.endColumn - 1,
-                  },
-                }
-              : null,
-            rangeOffset: change.rangeOffset,
-            rangeLength: change.rangeLength,
-            text: change.text,
-          }));
-          const version = documentVersions[activeTab.path] || 0;
-          const newVersion = version + 1;
-          documentVersions[activeTab.path] = newVersion;
-          invoke('update_text_document', {
-            uri: activeTab.path,
-            version: newVersion,
-            contentChanges: changes,
-          }).catch((err: any) => {
-            console.warn('[Editor] Failed to sync document change:', err);
-          });
-        }
-
-        if ($editorStore.autoSaveEnabled) {
-          if (autoSaveTimeout !== null) {
-            clearTimeout(autoSaveTimeout);
-          }
-          autoSaveTimeout = window.setTimeout(() => {
-            saveCurrentFile();
-          }, $editorStore.autoSaveDelay);
-        }
-      }
-    });
-
-    // Keyboard shortcuts
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-      saveCurrentFile();
-    });
-
-    // Save All (Ctrl+K S)
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK, () => {
-      // Need to handle Ctrl+K chord
-    });
-
-    // For now, use Ctrl+Shift+S for Save All
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyS, () => {
-      saveAllFiles();
-    });
-
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyW, () => {
-      if (activeTab) {
-        handleTabClose(null, activeTab.id);
-      }
-    });
-
-    decorationsListener = (event: Event) => {
-      handleDecorationEvent(event as CustomEvent<any>);
-    };
-    window.addEventListener(
-      WindowEventName.editorDecorations,
-      decorationsListener as EventListener
-    );
-
-    // Listen for file change events
-    fileWatchUnlisten = await listen('file-changed', async (event: any) => {
-      const { path } = event.payload;
-      await handleFileChanged(path);
-    });
-
-    if (activeTab) {
-      applyDecorationsForPath(activeTab.path);
-      lastActivePath = activeTab.path;
-    }
-
-    // Set up editor event listeners
-    editor.onDidChangeCursorSelection((e: any) => {
-      emitSelectionChanged(e);
-    });
-
-    editor.onDidScrollChange(() => {
-      emitVisibleRangesChanged();
-    });
-  });
+  }
 
   async function handleFileChanged(changedPath: string) {
     const openFile = $editorStore.openFiles.get(changedPath);
@@ -393,13 +466,10 @@
     if (isDocumentDirty(openFile.state)) return;
 
     try {
+      const revision = openFile.revision;
       const content = await invoke<string>('read_file', { path: changedPath });
-      editorStore.updateContent(changedPath, content);
-
-      const uri = monaco.Uri.parse(`file://${changedPath}`);
-      const model = monaco.editor.getModel(uri);
-      if (model) {
-        model.setValue(content);
+      if ($editorStore.openFiles.get(changedPath) === openFile && revision === openFile.revision) {
+        editorStore.reload(changedPath, content);
       }
     } catch (error) {
       console.error('Failed to reload file:', error);
@@ -427,17 +497,6 @@
     watchedFiles = currentPaths;
   }
 
-  $: if (editor) {
-    const currentPath = activeTab?.path ?? null;
-    if (currentPath !== lastActivePath) {
-      clearAllDecorations();
-      if (currentPath) {
-        applyDecorationsForPath(currentPath);
-      }
-      lastActivePath = currentPath;
-    }
-  }
-
   $: if (activeTabId && editorTabsContainer) {
     requestAnimationFrame(() => {
       const activeEl = editorTabsContainer.querySelector('.tab.active');
@@ -448,6 +507,11 @@
   }
 
   onDestroy(() => {
+    autoSave.clear();
+    for (const entry of modelCache.values()) entry.dispose();
+    modelCache.clear();
+    sideEditor?.dispose();
+    editorStore.setMonacoInstance(null);
     if (editor) {
       const currentModel = editor.getModel();
       if (currentModel) {
@@ -464,8 +528,6 @@
       decorationsListener = null;
     }
 
-    clearAllDecorations();
-
     if (fileWatchUnlisten) {
       fileWatchUnlisten();
     }
@@ -473,42 +535,33 @@
     if (settingsUnsubscribe) settingsUnsubscribe();
     if (debugUnsubscribe) debugUnsubscribe();
 
-    if (autoSaveTimeout !== null) {
-      clearTimeout(autoSaveTimeout);
-    }
-
     for (const path of watchedFiles) {
       invoke('stop_watching_file', { path }).catch(() => {});
     }
 
-    modelCache.forEach((model: any) => {
-      if (model && model.dispose) model.dispose();
-    });
-    modelCache.clear();
     viewStates.clear();
   });
 
-  async function saveCurrentFile() {
-    if (!activeFile || !activeTab) return;
-
+  async function saveFile(path: string) {
+    autoSave.cancel(path);
     try {
-      const content = editor.getValue();
-      await systemCommands.writeFile(activeTab.path, content);
-      editorStore.markClean(activeTab.path);
+      await editorStore.saveFile(path, systemCommands.writeFile);
     } catch (error) {
-      await showAlertPrompt(`Failed to save file: ${error}`, { level: 'error' });
+      await showAlertPrompt(`Failed to save ${path}: ${error}`, { level: 'error' });
     }
   }
 
   async function saveAllFiles() {
-    await editorStore.saveAll(async (path: string, content: string) => {
-      await systemCommands.writeFile(path, content);
-      console.log('File saved:', path);
-    });
+    try {
+      await editorStore.saveAll(systemCommands.writeFile);
+    } catch (error) {
+      await showAlertPrompt(`Failed to save files: ${error}`, { level: 'error' });
+    }
   }
 
   function handleTabClick(tabId: string) {
     editorStore.switchTab(tabId);
+    $editorStore.monacoInstance?.focus();
   }
 
   async function handleTabClose(e: MouseEvent | null, tabId: string) {
@@ -518,27 +571,22 @@
     if (!tab) return;
 
     if (tab.isDirty) {
+      const file = $editorStore.openFiles.get(tab.path);
+      if (!file) return;
+      const revision = file.revision;
+      autoSave.cancel(tab.path);
       const filename = tab.label;
       const action = await showConfirmPrompt(
         `Do you want to save the changes you made to ${filename}?\n\nYour changes will be lost if you don't save them.`,
-        { level: 'warning', confirmLabel: 'Save', cancelLabel: "Don't Save" }
+        { level: 'warning', confirmLabel: 'Save', cancelLabel: "Don't Save", secondaryLabel: 'Cancel' }
       );
 
+      if ($editorStore.openFiles.get(tab.path) !== file || file.revision !== revision) return;
       if (action === true) {
-        const file = $editorStore.openFiles.get(tab.path);
-        if (file) {
-          try {
-            await systemCommands.writeFile(tab.path, file.content);
-            editorStore.markClean(tab.path);
-          } catch (error) {
-            await showAlertPrompt(`Failed to save file: ${error}`, { level: 'error' });
-            return;
-          }
-        }
-      } else if (action === false) {
-        // "Don't Save" — proceed to close without saving
-      } else {
-        // Cancelled (undefined) — don't close
+        await saveFile(tab.path);
+        if (file.state !== 'Open' || file.revision !== revision) return;
+      } else if (action !== false) {
+        if ($editorStore.autoSaveEnabled && !file.recovered) autoSave.schedule(tab.path, $editorStore.autoSaveDelay);
         return;
       }
     }
@@ -556,13 +604,14 @@
   async function syncBreakpointsWithBackend(filePath: string) {
     try {
       const breakpoints = debugStore.getBreakpoints(filePath);
-      const backendBreakpoints = breakpoints.map((bp) => ({
+      const backendBreakpoints = breakpoints.filter(bp => bp.enabled).map((bp) => ({
         line: bp.line,
         condition: bp.condition || null,
       }));
 
       // Call backend to set breakpoints for this file
       await invoke('set_breakpoints', {
+        sessionId: $debugStore.activeSessionId,
         filePath,
         breakpoints: backendBreakpoints,
       });
@@ -598,12 +647,12 @@
     }).catch((err) => console.error('Failed to send selection change:', err));
   }
 
-  function emitVisibleRangesChanged() {
-    if (!activeTab || !editor) return;
-    const model = editor.getModel();
+  function emitVisibleRangesChanged(instance: any) {
+    if (!activeTab || !instance) return;
+    const model = instance.getModel();
     if (!model) return;
 
-    const ranges = editor.getVisibleRanges().map((range: any) => ({
+    const ranges = instance.getVisibleRanges().map((range: any) => ({
       start: { line: range.startLineNumber - 1, character: range.startColumn - 1 },
       end: { line: range.endLineNumber - 1, character: range.endColumn - 1 },
     }));
@@ -629,24 +678,11 @@
 
     cacheForFile.set(detail.key, entries);
 
-    if (activeTab && activeTab.path === detail.uri) {
-      applyDecorationKey(detail.key, entries);
-    }
+    const model = modelCache.get(detail.uri)?.model;
+    if (model) applyDecorationKey(model, detail.key, entries);
   }
 
-  function applyDecorationsForPath(path: string) {
-    if (!path) return;
-    const cacheForFile = decorationCache.get(path);
-    if (!cacheForFile) {
-      return;
-    }
-
-    for (const [key, entries] of cacheForFile.entries()) {
-      applyDecorationKey(key, entries);
-    }
-  }
-
-  function applyDecorationKey(key: string, entries: any[]) {
+  function applyDecorationKey(model: any, key: string, entries: any[]) {
     if (!editor || !monaco) return;
     const decorations = (entries || [])
       .map((entry) => {
@@ -667,36 +703,55 @@
       })
       .filter(Boolean);
 
-    const existing = decorationHandles.get(key) ?? [];
-    const newHandles = editor.deltaDecorations(existing, decorations);
-    decorationHandles.set(key, newHandles);
-  }
-
-  function clearAllDecorations() {
-    if (!editor) return;
-    decorationHandles.forEach((handles, key) => {
-      const cleared = editor.deltaDecorations(handles, []);
-      decorationHandles.set(key, cleared);
-    });
+    const handles = decorationHandles.get(model) ?? new Map<string, string[]>();
+    handles.set(key, model.deltaDecorations(handles.get(key) ?? [], decorations));
+    decorationHandles.set(model, handles);
   }
 </script>
 
 <div class="editor-area" role="main" aria-label="Editor">
-  <div class="editor-tabs" bind:this={editorTabsContainer}>
+  <div class="tab-strip">
+  <div class="editor-tabs" role="tablist" aria-label="Open files" bind:this={editorTabsContainer}>
     {#if tabs.length === 0}
       <div class="empty-tabs">
         <span class="empty-message">Open a file to start editing</span>
       </div>
     {:else}
-      {#each tabs as tab}
+      {#each tabs as tab (tab.id)}
         <div
           class="tab"
           class:active={tab.id === activeTabId}
+          class:secondary={tab.id === otherId}
+          class:pinned={tab.isPinned}
+          title={tab.path}
+          draggable="true"
+          on:dragstart={(e) => {
+            dragging = tab.id;
+            e.dataTransfer?.setData('text/plain', tab.path);
+          }}
+          on:dragover|preventDefault
+          on:drop|preventDefault={() => {
+            if (dragging) editorStore.moveTab(dragging, tab.id);
+            dragging = null;
+          }}
+          on:dragend={() => (dragging = null)}
+          on:auxclick={(e) => {
+            if (e.button === 1) handleTabClose(e, tab.id);
+          }}
           role="tab"
+          aria-selected={tab.id === activeTabId}
           tabindex="0"
           on:click={() => handleTabClick(tab.id)}
           on:keydown={(e) => {
-            if (e.key === 'Enter') handleTabClick(tab.id);
+            if (e.target !== e.currentTarget) return;
+            if (e.key === 'Enter' || e.key === ' ') handleTabClick(tab.id);
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+              e.preventDefault();
+              const at = tabs.indexOf(tab);
+              const next = tabs[(at + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+              if (e.shiftKey) editorStore.moveTab(tab.id, next.id);
+              else handleTabClick(next.id);
+            }
           }}
         >
           <span class="tab-icon">
@@ -717,19 +772,31 @@
             {/if}
           </span>
           <span class="tab-label">{tab.label}</span>
+          <button
+            class="pin"
+            title={tab.isPinned ? 'Unpin tab' : 'Pin tab'}
+            aria-pressed={tab.isPinned}
+            on:click|stopPropagation={() => editorStore.togglePin(tab.id)}
+          ><Pin size={13} /></button>
           {#if tab.isDirty}
             <span class="dirty-indicator">&#9679;</span>
           {/if}
           <button
             class="tab-close"
             on:click|stopPropagation={(e) => handleTabClose(e, tab.id)}
-            title="Close (Ctrl+W)"
+            title="Close (Ctrl+W)" aria-label={'Close ' + tab.label}
           >
             &times;
           </button>
         </div>
       {/each}
     {/if}
+  </div>
+  {#if activeTab}
+    <button class="split" on:click={toggleSplit} title={otherId ? 'Join editors' : 'Split editor (Ctrl+\\)'}>
+      {#if otherId}<X size={15} />{:else}<Columns2 size={15} />{/if}
+    </button>
+  {/if}
   </div>
 
   {#if breadcrumbs.length > 0}
@@ -745,7 +812,8 @@
     </div>
   {/if}
 
-  <div class="editor-container" bind:this={editorContainer}>
+  <div class="panes" bind:this={panes}>
+  <div class="editor-container" class:focused={otherId && !sideFocused} style:flex-basis={otherId ? `${leftWidth}%` : '100%'} bind:this={editorContainer}>
     {#if monacoLoading}
       <div class="editor-loading">
         <div class="loading-spinner"></div>
@@ -753,9 +821,18 @@
       </div>
     {/if}
   </div>
+  {#if rightId}
+    <ResizeHandle direction="horizontal" on:resize={(event) => {
+      leftWidth = Math.max(20, Math.min(80, leftWidth + event.detail.delta * 100 / panes.clientWidth));
+    }} />
+    <div class="editor-container" class:focused={sideFocused} bind:this={sideContainer}></div>
+  {/if}
+  </div>
 
   {#if activeFile && isDocumentDirty(activeFile.state)}
-    <div class="save-indicator">Unsaved changes - Press Ctrl+S to save</div>
+    {#if activeFile.recovered}
+      <div class="save-indicator" role="status">Recovered draft · Review before saving (Ctrl+S)</div>
+    {/if}
   {/if}
 </div>
 
@@ -772,13 +849,47 @@
 <style>
   .editor-area {
     flex: 1;
+    min-height: 0;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     background-color: var(--editor-bg);
     position: relative;
   }
 
+  .tab-strip, .panes {
+    display: flex;
+    min-width: 0;
+  }
+
+  .panes {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .tab-strip {
+    background: var(--color-bg-secondary);
+  }
+
+  .pin, .split {
+    display: grid;
+    place-items: center;
+    border: 0;
+    background: transparent;
+    color: var(--color-text-secondary);
+    cursor: pointer;
+    padding: 3px;
+  }
+
+  .split { width: 36px; }
+  .pin { opacity: 0; }
+  .tab:hover .pin, .tab:focus-within .pin, .pinned .pin, .tab:focus-within .tab-close { opacity: 1; }
+  .pin:hover, .split:hover, .pinned .pin { color: var(--color-accent); }
+  .editor-container.focused, .tab.active { border-top: 2px solid var(--color-accent); }
+  .tab.secondary:not(.active) { border-top: 2px solid var(--color-text-secondary); }
+
   .editor-tabs {
+    flex: 1;
     display: flex;
     background-color: var(--color-bg-secondary);
     border-bottom: 1px solid var(--color-border);
@@ -809,7 +920,8 @@
     color: var(--color-text);
     cursor: pointer;
     user-select: none;
-    min-width: 120px;
+    flex-shrink: 0;
+    min-width: 105px;
     max-width: 200px;
     font-size: 13px;
     font-family: inherit;
@@ -883,6 +995,7 @@
 
   .editor-container {
     flex: 1;
+    min-width: 0;
     overflow: hidden;
     width: 100%;
     height: 100%;

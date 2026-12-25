@@ -128,7 +128,6 @@ jobs:
         include:
           - platform: ubuntu-latest
           - platform: macos-latest
-          - platform: windows-latest
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -174,25 +173,17 @@ jobs:
         run: bash ./scripts/download-node.sh --host
 
       - name: Build Tauri app
-        if: runner.os != 'Windows'
         run: npm run tauri:build
-
-      # jemalloc (tikv-jemalloc-sys) does not build on Windows.
-      - name: Build Tauri app (Windows)
-        if: runner.os == 'Windows'
-        run: npx tauri build -- --no-default-features
 
       - name: Upload Tauri bundle artifacts
         uses: actions/upload-artifact@v4
         with:
           name: tauri-bundle-${{ matrix.platform }}
           path: |
-            src-tauri/target/release/bundle/**/*.deb
-            src-tauri/target/release/bundle/**/*.AppImage
-            src-tauri/target/release/bundle/**/*.dmg
-            src-tauri/target/release/bundle/**/*.msi
-            src-tauri/target/release/bundle/**/*.exe
-          if-no-files-found: warn
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
 
   # Dry-run only the leaf crates that have no internal path dependencies.
   # Dependent crates (dscode-session, dscode) will fail dry-run because

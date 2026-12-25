@@ -33,7 +33,7 @@ fn validate_file_path(file_path: &str) -> Result<(), GitError> {
     let path = Path::new(file_path);
 
     // Reject absolute paths
-    if path.is_absolute() {
+    if path.has_root() {
         return Err(GitError::InvalidPath { reason: "Absolute paths are not allowed".to_string() });
     }
 
@@ -135,8 +135,13 @@ pub async fn git_status(repo_path: String) -> Result<GitStatus, String> {
         let repo = Repository::discover(path).map_err(GitError::from)?;
 
         // Get current branch
-        let head = repo.head().map_err(GitError::from)?;
-        let branch = head.shorthand().unwrap_or("HEAD").to_string();
+        let branch = match repo.head() {
+            Ok(head) => head.shorthand().unwrap_or("HEAD").to_owned(),
+            Err(e) if e.code() == git2::ErrorCode::UnbornBranch => repo
+                .find_reference("HEAD").map_err(GitError::from)?
+                .symbolic_target().unwrap_or("HEAD").trim_start_matches("refs/heads/").to_owned(),
+            Err(e) => return Err(e.to_string()),
+        };
 
         // Get status of files
         let mut opts = StatusOptions::new();
@@ -148,13 +153,14 @@ pub async fn git_status(repo_path: String) -> Result<GitStatus, String> {
         let mut changes = Vec::new();
         for entry in statuses.iter() {
             let status = entry.status();
-            let path = entry.path().unwrap_or("").to_string();
-
-            let status_str = get_status_string(status);
-            let staged = is_staged(status);
-
-            if !status_str.is_empty() {
-                changes.push(GitChange { path, status: status_str, staged });
+            let Some(path) = entry.path() else { continue };
+            let index = Status::INDEX_NEW | Status::INDEX_MODIFIED | Status::INDEX_DELETED
+                | Status::INDEX_RENAMED | Status::INDEX_TYPECHANGE;
+            for (staged, flags) in [(true, status & index), (false, status & !index)] {
+                let status = get_status_string(flags);
+                if !status.is_empty() {
+                    changes.push(GitChange { path: path.to_owned(), status, staged });
+                }
             }
         }
 
@@ -170,7 +176,7 @@ pub async fn git_status(repo_path: String) -> Result<GitStatus, String> {
 fn get_status_string(status: Status) -> String {
     if status.contains(Status::INDEX_NEW) || status.contains(Status::WT_NEW) {
         "added".to_string()
-    } else if status.contains(Status::INDEX_MODIFIED) || status.contains(Status::WT_MODIFIED) {
+    } else if status.intersects(Status::INDEX_MODIFIED | Status::WT_MODIFIED | Status::INDEX_TYPECHANGE | Status::WT_TYPECHANGE) {
         "modified".to_string()
     } else if status.contains(Status::INDEX_DELETED) || status.contains(Status::WT_DELETED) {
         "deleted".to_string()
@@ -183,12 +189,12 @@ fn get_status_string(status: Status) -> String {
     }
 }
 
-fn is_staged(status: Status) -> bool {
-    status.contains(Status::INDEX_NEW)
-        || status.contains(Status::INDEX_MODIFIED)
-        || status.contains(Status::INDEX_DELETED)
-        || status.contains(Status::INDEX_RENAMED)
-        || status.contains(Status::INDEX_TYPECHANGE)
+fn head_tree(repo: &Repository) -> Result<Option<git2::Tree<'_>>, GitError> {
+    match repo.head() {
+        Ok(head) => Ok(Some(head.peel_to_tree()?)),
+        Err(e) if e.code() == git2::ErrorCode::UnbornBranch => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn get_ahead_behind(repo: &Repository, branch_name: &str) -> (usize, usize) {
@@ -270,7 +276,12 @@ pub async fn git_stage_file(repo_path: String, file_path: String) -> Result<(), 
         let repo = Repository::discover(path).map_err(GitError::from)?;
 
         let mut index = repo.index().map_err(GitError::from)?;
-        index.add_path(Path::new(&file_path)).map_err(GitError::from)?;
+        let file = Path::new(&file_path);
+        if repo.status_file(file).map_err(GitError::from)?.contains(Status::WT_DELETED) {
+            index.remove_path(file).map_err(GitError::from)?;
+        } else {
+            index.add_path(file).map_err(GitError::from)?;
+        }
         index.write().map_err(GitError::from)?;
 
         Ok(())
@@ -288,11 +299,18 @@ pub async fn git_unstage_file(repo_path: String, file_path: String) -> Result<()
         let path = Path::new(&repo_path);
         let repo = Repository::discover(path).map_err(GitError::from)?;
 
-        let head = repo.head().map_err(GitError::from)?;
-        let head_commit = head.peel_to_commit().map_err(GitError::from)?;
-
-        repo.reset_default(Some(&head_commit.into_object()), [Path::new(&file_path)])
-            .map_err(GitError::from)?;
+        let file = Path::new(&file_path);
+        let mut index = repo.index().map_err(GitError::from)?;
+        let mut original = git2::Index::new().map_err(GitError::from)?;
+        if let Some(tree) = head_tree(&repo)? {
+            original.read_tree(&tree).map_err(GitError::from)?;
+        }
+        if let Some(entry) = original.get_path(file, 0) {
+            index.add(&entry).map_err(GitError::from)?;
+        } else {
+            index.remove_path(file).map_err(GitError::from)?;
+        }
+        index.write().map_err(GitError::from)?;
 
         Ok(())
     })
@@ -314,6 +332,37 @@ pub async fn git_stage_all(repo_path: String) -> Result<(), String> {
     })
     .await
     .map_err(|e| GitError::TaskFailed(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn git_diff_sources(repo_path: String, file_path: String, staged: bool) -> Result<(String, String), String> {
+    validate_file_path(&file_path)?;
+    tokio::task::spawn_blocking(move || -> Result<_, GitError> {
+        let repo = Repository::discover(repo_path)?;
+        let file = Path::new(&file_path);
+        let read = |oid| -> Result<String, GitError> {
+            let blob = repo.find_blob(oid)?;
+            if blob.is_binary() {
+                return Err(GitError::OperationFailed("Binary file".into()));
+            }
+            String::from_utf8(blob.content().to_vec()).map_err(|e| GitError::OperationFailed(e.to_string()))
+        };
+        let index = repo.index()?.get_path(file, 0).map(|entry| read(entry.id)).transpose()?.unwrap_or_default();
+        if staged {
+            let mut old = String::new();
+            if let Some(tree) = head_tree(&repo)? {
+                match tree.get_path(file) {
+                    Ok(entry) => old = read(entry.id())?,
+                    Err(e) if e.code() == git2::ErrorCode::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Ok((old, index))
+        } else {
+            let root = repo.workdir().ok_or_else(|| GitError::OperationFailed("Missing working tree".into()))?;
+            Ok((index, root.join(file).to_string_lossy().into_owned()))
+        }
+    }).await.map_err(|e| e.to_string())?.map_err(String::from)
 }
 
 // Diff operations
@@ -342,9 +391,8 @@ pub async fn git_get_diff(
 
         let diff = if staged {
             // Diff between HEAD and index (staged changes)
-            let head = repo.head().map_err(GitError::from)?;
-            let head_tree = head.peel_to_tree().map_err(GitError::from)?;
-            repo.diff_tree_to_index(Some(&head_tree), None, Some(&mut diff_opts))
+            let tree = head_tree(&repo)?;
+            repo.diff_tree_to_index(tree.as_ref(), None, Some(&mut diff_opts))
         } else {
             // Diff between index and working directory (unstaged changes)
             repo.diff_index_to_workdir(None, Some(&mut diff_opts))
@@ -402,13 +450,18 @@ pub async fn git_pull(repo_path: String) -> Result<String, String> {
         let path = Path::new(&repo_path);
         let repo = Repository::discover(path).map_err(GitError::from)?;
 
-        // Fetch first
+        let head = repo.head().map_err(GitError::from)?;
+        if !head.is_branch() || repo.state() != git2::RepositoryState::Clean {
+            return Err("Switch to a branch and finish any ongoing Git operation before pulling".into());
+        }
+        let branch = head.shorthand().ok_or("Invalid branch name")?;
         let mut remote = repo.find_remote("origin").map_err(GitError::from)?;
 
-        remote.fetch(&[] as &[&str], None, None).map_err(GitError::from)?;
+        let refspec = format!("refs/heads/{branch}:refs/remotes/origin/{branch}");
+        remote.fetch(&[&refspec], None, None).map_err(GitError::from)?;
 
         // Then merge
-        let fetch_head = repo.find_reference("FETCH_HEAD").map_err(GitError::from)?;
+        let fetch_head = repo.find_reference(&format!("refs/remotes/origin/{branch}")).map_err(GitError::from)?;
         let fetch_commit =
             repo.reference_to_annotated_commit(&fetch_head).map_err(GitError::from)?;
 
@@ -417,18 +470,18 @@ pub async fn git_pull(repo_path: String) -> Result<String, String> {
         if analysis.0.is_up_to_date() {
             Ok("Already up to date".to_string())
         } else if analysis.0.is_fast_forward() {
-            // Fast-forward merge
-            let refname = format!(
-                "refs/heads/{}",
-                repo.head().map_err(GitError::from)?.shorthand().unwrap_or("master")
-            );
-            let mut reference = repo.find_reference(&refname).map_err(GitError::from)?;
+            let mut reference = repo.head().map_err(GitError::from)?;
+            if reference.name() != head.name() || reference.target() != head.target() ||
+                !repo.statuses(None).map_err(GitError::from)?.is_empty() {
+                return Err("Working tree changed. Commit or stash changes before pulling.".into());
+            }
+            let target = repo.find_commit(fetch_commit.id()).map_err(GitError::from)?;
+            repo.checkout_tree(target.as_object(), Some(git2::build::CheckoutBuilder::new().safe()))
+                .map_err(GitError::from)?;
             reference
                 .set_target(fetch_commit.id(), "Fast-forward merge")
                 .map_err(GitError::from)?;
-            repo.set_head(&refname).map_err(GitError::from)?;
-            repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force()))
-                .map_err(GitError::from)?;
+            super::invalidate_file_index();
             Ok("Fast-forwarded".to_string())
         } else {
             Err(GitError::OperationFailed("Merge required - not yet implemented".to_string())
@@ -535,6 +588,7 @@ pub async fn git_checkout_branch(repo_path: String, branch_name: String) -> Resu
         }
         .map_err(GitError::from)?;
 
+        super::invalidate_file_index();
         Ok(())
     })
     .await
@@ -700,15 +754,17 @@ pub async fn git_discard_file(repo_path: String, file_path: String) -> Result<()
         let path = Path::new(&repo_path);
         let repo = Repository::discover(path).map_err(GitError::from)?;
 
-        let head = repo.head().map_err(GitError::from)?;
-        let commit = head.peel_to_commit().map_err(GitError::from)?;
-        let tree = commit.tree().map_err(GitError::from)?;
-
+        if repo.index().map_err(GitError::from)?.get_path(Path::new(&file_path), 0).is_none() {
+            return Err("Cannot restore a file without a staged version".into());
+        }
         let mut checkout_builder = git2::build::CheckoutBuilder::new();
+        if file_path.contains(['*', '?', '[', '\\']) || file_path.starts_with(['!', ':']) {
+            return Err("Cannot safely restore a path containing Git pattern characters".into());
+        }
         checkout_builder.path(&file_path);
         checkout_builder.force();
 
-        repo.checkout_tree(tree.as_object(), Some(&mut checkout_builder))
+        repo.checkout_index(None, Some(&mut checkout_builder))
             .map_err(GitError::from)?;
 
         Ok(())
@@ -738,6 +794,67 @@ pub async fn git_discard_all(repo_path: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pull_keeps_local_edits_and_fast_forwards_clean_checkout() {
+        let origin = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let repo = Repository::init(origin.path()).unwrap();
+        let sig = Signature::now("Test", "test@example.org").unwrap();
+        let commit = |text: &str| {
+            std::fs::write(origin.path().join("file.txt"), text).unwrap();
+            let mut index = repo.index().unwrap();
+            index.add_path(Path::new("file.txt")).unwrap();
+            index.write().unwrap();
+            let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+            let parent = repo.head().ok().map(|h| h.peel_to_commit().unwrap());
+            repo.commit(Some("HEAD"), &sig, &sig, text, &tree, &parent.iter().collect::<Vec<_>>()).unwrap()
+        };
+        let base = commit("base");
+        let checkout = Repository::clone(origin.path().to_str().unwrap(), local.path()).unwrap();
+        let next = commit("remote");
+        let path = local.path().join("file.txt");
+        let root = local.path().to_str().unwrap().to_owned();
+        std::fs::write(&path, "local").unwrap();
+        assert!(git_pull(root.clone()).await.is_err());
+        assert_eq!(checkout.head().unwrap().target(), Some(base));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "local");
+        std::fs::write(&path, "base").unwrap();
+        git_pull(root).await.unwrap();
+        assert_eq!(checkout.head().unwrap().target(), Some(next));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "remote");
+    }
+
+    #[tokio::test]
+    async fn partial_staging_preserves_index_on_discard() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repository::init(dir.path()).unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let file = "example.txt".to_owned();
+        let path = dir.path().join(&file);
+        std::fs::write(&path, "base").unwrap();
+        git_stage_file(root.clone(), file.clone()).await.unwrap();
+        assert_eq!(git_diff_sources(root.clone(), file.clone(), true).await.unwrap(), ("".into(), "base".into()));
+        git_unstage_file(root.clone(), file.clone()).await.unwrap();
+        assert!(!git_status(root.clone()).await.unwrap().changes[0].staged);
+        git_stage_file(root.clone(), file.clone()).await.unwrap();
+        let sig = Signature::now("Test", "test@example.org").unwrap();
+        let tree = repo.find_tree(repo.index().unwrap().write_tree().unwrap()).unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "base", &tree, &[]).unwrap();
+        std::fs::write(&path, "staged").unwrap();
+        git_stage_file(root.clone(), file.clone()).await.unwrap();
+        std::fs::write(&path, "working").unwrap();
+        let changes = git_status(root.clone()).await.unwrap().changes;
+        assert_eq!(changes.len(), 2);
+        assert!(changes[0].staged && !changes[1].staged);
+        assert_eq!(git_diff_sources(root.clone(), file.clone(), true).await.unwrap(), ("base".into(), "staged".into()));
+        assert_eq!(git_diff_sources(root.clone(), file.clone(), false).await.unwrap().0, "staged");
+        git_discard_file(root.clone(), file.clone()).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "staged");
+        std::fs::remove_file(path).unwrap();
+        git_stage_file(root.clone(), file.clone()).await.unwrap();
+        assert_eq!(git_diff_sources(root, file, true).await.unwrap(), ("base".into(), "".into()));
+    }
 
     #[test]
     fn test_validate_file_path_valid() {

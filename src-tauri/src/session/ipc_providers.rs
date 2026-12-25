@@ -240,7 +240,8 @@ fn parse_document_selector(payload: &Value) -> DocumentSelector {
     use crate::commands::DocumentFilter;
 
     let languages = payload
-        .get("languages")
+        .get("selector")
+        .or_else(|| payload.get("languages"))
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()

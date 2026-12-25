@@ -5,20 +5,46 @@ use tauri::State;
 use tokio::sync::RwLock;
 use tracing::info;
 
+#[tauri::command]
+pub async fn active_editors_changed(
+    uri: String, visible: Vec<String>, session: State<'_, Arc<RwLock<SessionManager>>>,
+) -> Result<(), String> {
+    session.read().await.ipc_manager().request("main", "activeEditorChanged",
+        serde_json::json!({"uri":uri, "visible":visible})).await?;
+    Ok(())
+}
+
 /// Register text document
 #[tauri::command]
 pub async fn register_text_document(
-    document: TextDocument, registry: State<'_, TextDocumentRegistry>,
+    document: TextDocument, text: Option<String>, registry: State<'_, TextDocumentRegistry>,
+    session: State<'_, Arc<RwLock<SessionManager>>>,
 ) -> Result<(), String> {
-    registry.register_text_document(document).map_err(|e| e.to_string())
+    registry.register_text_document(document.clone()).map_err(|e| e.to_string())?;
+    if let Some(text) = text {
+        let payload = serde_json::json!({
+            "uri": document.uri,
+            "languageId": document.language_id,
+            "version": document.version,
+            "isDirty": document.is_dirty,
+            "text": text,
+        });
+        session.read().await.ipc_manager().request("main", "textDocumentOpened", payload).await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Unregister text document
 #[tauri::command]
 pub async fn unregister_text_document(
     uri: String, registry: State<'_, TextDocumentRegistry>,
+    session: State<'_, Arc<RwLock<SessionManager>>>,
 ) -> Result<(), String> {
-    registry.unregister_text_document(&uri).map_err(|e| e.to_string())
+    registry.unregister_text_document(&uri).map_err(|e| e.to_string())?;
+    session.read().await.ipc_manager().request("main", "textDocumentClosed", serde_json::json!({ "uri": uri }))
+        .await.map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Update text document and forward changes to extension host
@@ -32,17 +58,19 @@ pub async fn update_text_document(
         .map_err(|e| e.to_string())?;
 
     let sm = session.read().await;
-    let _ = sm.forward_document_change(&uri, version, &content_changes).await;
-
-    Ok(())
+    sm.forward_document_change(&uri, version, &content_changes).await
 }
 
 /// Mark document as saved
 #[tauri::command]
 pub async fn mark_document_saved(
     uri: String, registry: State<'_, TextDocumentRegistry>,
+    session: State<'_, Arc<RwLock<SessionManager>>>,
 ) -> Result<(), String> {
-    registry.mark_document_saved(&uri).map_err(|e| e.to_string())
+    registry.mark_document_saved(&uri).map_err(|e| e.to_string())?;
+    session.read().await.ipc_manager().request("main", "textDocumentSaved", serde_json::json!({ "uri": uri }))
+        .await.map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Get text document

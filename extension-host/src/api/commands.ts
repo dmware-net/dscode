@@ -5,17 +5,24 @@
  */
 
 import { ExtensionHostBridge } from '../bridge';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { TextEditor } from './textEditor';
 
 type CommandHandler = (...args: any[]) => any;
 
 export class CommandsAPI {
   private commands = new Map<string, { owner: string; handler: CommandHandler }>();
-  private currentExtensionId: string | null = null;
+  private owner = new AsyncLocalStorage<string>();
 
-  constructor(private bridge: ExtensionHostBridge) {
+  constructor(
+    private bridge: ExtensionHostBridge,
+    private activeEditor?: () => TextEditor | undefined,
+    private activateCommand?: (id: string) => Promise<void>
+  ) {
     // Listen for command execution requests from main app
     this.bridge.on('executeCommand', async (payload: any, respond: Function) => {
       const { command, args } = payload;
+      if (!this.commands.has(command)) await this.activateCommand?.(command);
 
       const record = this.commands.get(command);
       if (record) {
@@ -39,20 +46,21 @@ export class CommandsAPI {
   registerCommand(command: string, callback: CommandHandler): { dispose: () => void } {
     console.error(`[Commands] Registering: ${command}`);
 
-    const owner = this.currentExtensionId ?? '__core__';
+    const owner = this.owner.getStore() ?? '__core__';
 
     if (this.commands.has(command)) {
       console.warn(`[Commands] Command already registered: ${command}`);
     }
 
-    this.commands.set(command, { owner, handler: callback });
+    const record = { owner, handler: callback };
+    this.commands.set(command, record);
 
     // Notify main app that command is available
     this.bridge.send('command-registered', { command, owner });
 
     return {
       dispose: () => {
-        if (this.commands.delete(command)) {
+        if (this.commands.get(command) === record && this.commands.delete(command)) {
           this.bridge.send('command-unregistered', { command, owner });
         }
       },
@@ -66,9 +74,12 @@ export class CommandsAPI {
     command: string,
     callback: (textEditor: any, edit: any, ...args: any[]) => void
   ): { dispose: () => void } {
-    // For now, treat it the same as regular command
-    // In the future, we'll pass actual TextEditor and TextEditorEdit objects
-    return this.registerCommand(command, callback);
+    return this.registerCommand(command, async (...args) => {
+      const editor = this.activeEditor?.();
+      if (!editor) throw new Error('No active text editor');
+      const applied = await editor.edit(edit => callback(editor, edit, ...args));
+      if (!applied) throw new Error('Editor changed before edits could be applied');
+    });
   }
 
   /**
@@ -76,6 +87,7 @@ export class CommandsAPI {
    */
   async executeCommand<T = any>(command: string, ...args: any[]): Promise<T> {
     console.error(`[Commands] Executing: ${command}`);
+    if (!this.commands.has(command)) await this.activateCommand?.(command);
 
     // Check if it's a local command first
     const record = this.commands.get(command);
@@ -104,12 +116,6 @@ export class CommandsAPI {
   }
 
   async runWithExtension<T>(extensionId: string, callback: () => T | Promise<T>): Promise<T> {
-    const previous = this.currentExtensionId;
-    this.currentExtensionId = extensionId;
-    try {
-      return await callback();
-    } finally {
-      this.currentExtensionId = previous;
-    }
+    return this.owner.run(extensionId, callback);
   }
 }

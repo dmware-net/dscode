@@ -20,6 +20,10 @@ interface KeySequence {
 
 export class KeybindingManager {
   private keybindings: Map<string, Keybinding[]> = new Map();
+  private shortcuts = new Map<string, string>();
+  private unlisteners: (() => void)[] = [];
+  private disposed = false;
+  readonly ready: Promise<void>;
   private currentSequence: KeySequence | null = null;
   private sequenceTimeout = 1000;
   private platform: string = 'unknown';
@@ -27,7 +31,7 @@ export class KeybindingManager {
 
   constructor() {
     this.boundHandleKeyDown = this.handleKeyDown.bind(this);
-    this.init();
+    this.ready = this.init().catch(error => console.error('Shortcut initialization failed', error));
   }
 
   private async init() {
@@ -37,18 +41,18 @@ export class KeybindingManager {
 
     await this.loadKeybindings();
 
-    await listen('keybinding-registered', () => {
-      this.loadKeybindings();
-    });
-
-    await listen('keybindings-cleared', () => {
-      this.loadKeybindings();
-    });
-
     window.addEventListener('keydown', this.boundHandleKeyDown, true);
+    if (this.disposed) return this.destroy();
+    for (const event of ['keybinding-registered', 'keybindings-cleared']) {
+      const stop = await listen(event, () => void this.loadKeybindings());
+      if (this.disposed) return stop();
+      this.unlisteners.push(stop);
+    }
   }
 
   destroy() {
+    this.disposed = true;
+    this.unlisteners.splice(0).forEach(stop => stop());
     window.removeEventListener('keydown', this.boundHandleKeyDown, true);
   }
 
@@ -58,9 +62,11 @@ export class KeybindingManager {
 
       // Clear existing
       this.keybindings.clear();
+      this.shortcuts.clear();
 
       // Group by normalized key
       for (const binding of bindings) {
+        if (!this.shortcuts.has(binding.command)) this.shortcuts.set(binding.command, this.formatKeyForDisplay(binding.key));
         const normalizedKey = this.normalizeKey(binding.key);
         if (!this.keybindings.has(normalizedKey)) {
           this.keybindings.set(normalizedKey, []);
@@ -75,10 +81,14 @@ export class KeybindingManager {
   }
 
   private handleKeyDown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing) return;
+    const inEditor = event.target instanceof HTMLElement && event.target.closest('.monaco-editor');
     // Don't handle keybindings in input fields (unless it's Escape)
-    if (this.isInputElement(event.target) && event.key !== 'Escape') {
+    if (!inEditor && this.isInputElement(event.target) && event.key !== 'Escape') {
+      this.currentSequence = null;
       return;
     }
+    if (inEditor && (event.ctrlKey || event.metaKey) && !event.altKey && ['w', 's', 'k'].includes(event.key.toLowerCase())) return;
 
     const keyString = this.eventToKeyString(event);
     if (!keyString) {
@@ -98,7 +108,7 @@ export class KeybindingManager {
     // Build current key combination
     let fullKey: string;
     if (this.currentSequence) {
-      fullKey = [...this.currentSequence.keys, keyString].join('+');
+      fullKey = [...this.currentSequence.keys, keyString].join(' ');
     } else {
       fullKey = keyString;
     }
@@ -152,7 +162,7 @@ export class KeybindingManager {
     if (event.altKey) {
       parts.push('Alt');
     }
-    if (event.shiftKey && this.needsShiftInKey(event.key)) {
+    if (event.shiftKey) {
       parts.push('Shift');
     }
     if (event.metaKey) {
@@ -168,12 +178,6 @@ export class KeybindingManager {
     parts.push(key);
 
     return parts.join('+');
-  }
-
-  private needsShiftInKey(key: string): boolean {
-    // Shift is only needed for non-printable keys
-    // For letters, Shift is implied by uppercase (handled by event.key)
-    return key.length > 1; // Multi-character keys like 'ArrowUp', 'F1', etc.
   }
 
   private normalizeEventKey(key: string): string | null {
@@ -221,17 +225,19 @@ export class KeybindingManager {
   private normalizeKey(key: string): string {
     return key
       .toLowerCase()
-      .replace(/\s+/g, '+')
+      .trim()
+      .replace(/\s+/g, ' ')
       .replace(/command/g, 'cmd')
       .replace(/control/g, 'ctrl')
       .replace(/option/g, 'alt')
-      .replace(/meta/g, this.platform === 'macos' ? 'cmd' : 'meta');
+      .replace(/meta/g, this.platform === 'macos' ? 'cmd' : 'meta')
+      .split(' ').map(chord => chord.split('+').sort().join('+')).join(' ');
   }
 
   private couldBeSequenceStart(normalizedKey: string): boolean {
     // Check if any keybinding starts with this key
     for (const [key] of this.keybindings) {
-      if (key.startsWith(normalizedKey + '+') && key !== normalizedKey) {
+      if (key.startsWith(normalizedKey + ' ')) {
         return true;
       }
     }
@@ -289,20 +295,8 @@ export class KeybindingManager {
   /**
    * Get the key string for a command (for display purposes)
    */
-  async getKeybindingForCommand(command: string): Promise<string | null> {
-    try {
-      const bindings = await registryCommands.getKeybindingsForCommand<Keybinding>(command);
-
-      if (bindings.length > 0) {
-        // Return the first keybinding
-        return this.formatKeyForDisplay(bindings[0].key);
-      }
-
-      return null;
-    } catch (error) {
-      console.error('[KeybindingManager] Failed to get keybinding:', error);
-      return null;
-    }
+  getKeybindingForCommand(command: string) {
+    return this.shortcuts.get(command);
   }
 
   private formatKeyForDisplay(key: string): string {

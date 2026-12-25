@@ -27,11 +27,11 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": [
-      "../bin/allowed-hashes.json",
-      "../extension-host/dist/**/*",
-      "../extension-host/package.json"
-    ],
+    "resources": {
+      "../bin/allowed-hashes.json": "allowed-hashes.json",
+      "../extension-host/dist/": "extension-host/dist/",
+      "../extension-host/package.json": "extension-host/package.json"
+    },
     "externalBin": [
       "../bin/node"
     ],

@@ -1,6 +1,5 @@
 import './app.css';
 import App from './App.svelte';
-import { warmupJIT, scheduleBackgroundCompilation } from './lib/code-cache';
 import { initializeWasmTokenizer } from './lib/wasm-tokenizer';
 import { startupController } from './lib/startup/controller';
 
@@ -8,12 +7,6 @@ const appEl = document.getElementById('app')!;
 
 // Mark that JS is executing — this is the first observable phase
 startupController.markBooting();
-
-// Warm up V8 JIT compiler immediately
-warmupJIT();
-
-// Schedule background compilation for non-critical modules
-scheduleBackgroundCompilation();
 
 // Initialize WASM tokenizer in background
 const idleCallback = typeof requestIdleCallback !== 'undefined'
@@ -83,9 +76,6 @@ try {
     error instanceof Error ? error.message : String(error)
   );
 }
-
-// After mount, the framework is ready — transition the startup state machine
-startupController.markMounted();
 
 // Expose the startup controller globally for emergency fallbacks
 (window as any).startupController = startupController;

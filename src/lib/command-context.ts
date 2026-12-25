@@ -89,5 +89,6 @@ export function getCommandContext(): CommandContext {
     sideBarFocus: area === 'sidebar',
     resourceExtname,
     activeEditorLangId: activeFile?.language,
+    custom: { shellExecutionSupported: true, virtualWorkspace: false, isWeb: false },
   };
 }

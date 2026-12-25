@@ -44,12 +44,15 @@
     try {
       const [commandInfos] = await Promise.all([registryCommands.getAllCommands<CommandInfo>(), keybindingManager.ready]);
       if (id !== generation || disposed) return;
-      const availableCommands = commandInfos.filter((cmdInfo) =>
-        evaluateWhenClause(cmdInfo.when, context)
-      );
+      const availableCommands = commandInfos.filter(cmd =>
+        cmd.label?.trim() && cmd.label !== cmd.id && !/^%[^%]+%$/.test(cmd.label.trim()) &&
+        evaluateWhenClause(cmd.when, context)
+      ).sort((a, b) => a.label.localeCompare(b.label));
 
       allCommands = availableCommands.map(cmd => ({
-        id: cmd.id, label: cmd.label, category: cmd.category,
+        id: cmd.id, label: cmd.label,
+        category: cmd.category && !cmd.label.startsWith(`${cmd.category}:`) &&
+          !/^%[^%]+%$/.test(cmd.category) ? cmd.category : undefined,
         keybinding: keybindingManager.getKeybindingForCommand(cmd.id) ?? cmd.keybinding,
         action: async () => { await dispatchCommand(cmd.id); },
       }));
@@ -67,8 +70,8 @@
       const query = queryText.trim().toLowerCase();
       filteredCommands = commands
         .filter(
-          (cmd) =>
-            cmd.label.toLowerCase().includes(query) || cmd.category?.toLowerCase().includes(query)
+            (cmd) => `${cmd.category ?? ''} ${cmd.label}`.toLowerCase().includes(query) ||
+              cmd.id.toLowerCase().includes(query)
         )
         .sort((a, b) => {
           // Prioritize exact matches

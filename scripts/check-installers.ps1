@@ -1,4 +1,4 @@
-param([switch]$InstallMsi)
+param([switch]$InstallMsi, [version]$UpgradeFrom)
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot
@@ -6,6 +6,13 @@ $version = (Get-Content "$repo\src-tauri\tauri.conf.json" -Raw | ConvertFrom-Jso
 $bundle = "$repo\target\release\bundle"
 $setup = (Get-Item "$bundle\nsis\DSCode_${version}_x64-setup.exe").FullName
 $msi = (Get-Item "$bundle\msi\DSCode_${version}_x64_en-US.msi").FullName
+if ($UpgradeFrom) {
+    if ($UpgradeFrom -ge [version]$version) { throw 'UpgradeFrom must be older than this build' }
+    $oldSetup = (Get-Item "$bundle\nsis\DSCode_${UpgradeFrom}_x64-setup.exe").FullName
+    if ($InstallMsi) {
+        $oldMsi = (Get-Item "$bundle\msi\DSCode_${UpgradeFrom}_x64_en-US.msi").FullName
+    }
+}
 $keys = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
         'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
         'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
@@ -17,6 +24,13 @@ if ((Get-Process dscode -ErrorAction SilentlyContinue) -or
 function Run-Installer($program, $arguments) {
     $p = Start-Process -FilePath $program -ArgumentList $arguments -Wait -PassThru
     if ($p.ExitCode -ne 0) { throw "$program failed with exit code $($p.ExitCode)" }
+}
+
+function Assert-InstalledVersion($expected) {
+    $entries = @(Get-ChildItem $keys -ErrorAction SilentlyContinue | Where-Object { $_.GetValue('DisplayName') -eq 'DSCode' })
+    if ($entries.Count -ne 1 -or $entries[0].GetValue('DisplayVersion') -ne "$expected") {
+        throw "Expected one installed copy of DSCode $expected"
+    }
 }
 
 function Test-Runtime($folder) {
@@ -34,8 +48,16 @@ New-Item -ItemType Directory -Path $root | Out-Null
 $nsisDir = "$root\NSIS"
 $msiDir = "$root\MSI"
 try {
-    Run-Installer $setup "/S /D=$nsisDir"
+    $firstSetup = if ($UpgradeFrom) { $oldSetup } else { $setup }
+    Run-Installer $firstSetup "/S /NS /D=$nsisDir"
     try {
+        if ($UpgradeFrom) {
+            Assert-InstalledVersion $UpgradeFrom
+            Test-Runtime $nsisDir
+            Run-Installer $setup "/S /NS /UPDATE /D=$nsisDir"
+            Write-Host "Checking NSIS upgrade from $UpgradeFrom to $version"
+        }
+        Assert-InstalledVersion $version
         Test-Runtime $nsisDir
     } finally {
         Run-Installer "$nsisDir\uninstall.exe" "/S _?=$nsisDir"
@@ -43,11 +65,20 @@ try {
     if (Test-Path "$nsisDir\dscode.exe") { throw 'NSIS uninstall failed' }
     Write-Host 'NSIS install, launch and uninstall passed'
     if ($InstallMsi) {
-        Run-Installer msiexec.exe "/i `"$msi`" /qn /norestart INSTALLDIR=`"$msiDir`""
+        $installed = if ($UpgradeFrom) { $oldMsi } else { $msi }
+        Run-Installer msiexec.exe "/i `"$installed`" /qn /norestart INSTALLDIR=`"$msiDir`""
         try {
+            if ($UpgradeFrom) {
+                Assert-InstalledVersion $UpgradeFrom
+                Test-Runtime $msiDir
+                Run-Installer msiexec.exe "/i `"$msi`" /qn /norestart INSTALLDIR=`"$msiDir`""
+                $installed = $msi
+                Write-Host "Checking MSI upgrade from $UpgradeFrom to $version"
+            }
+            Assert-InstalledVersion $version
             Test-Runtime $msiDir
         } finally {
-            Run-Installer msiexec.exe "/x `"$msi`" /qn /norestart"
+            Run-Installer msiexec.exe "/x `"$installed`" /qn /norestart"
         }
         if (Test-Path "$msiDir\dscode.exe") { throw 'MSI uninstall failed' }
         Write-Host 'MSI install, launch and uninstall passed'

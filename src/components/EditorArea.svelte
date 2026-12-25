@@ -14,6 +14,7 @@
   import { debugStore } from '../stores/debug';
   import { File, FileCode, FileJson, FileText, Columns2, Pin, X } from 'lucide-svelte';
   import ResizeHandle from './ResizeHandle.svelte';
+  import Welcome from './Welcome.svelte';
   import { initializeMonaco } from '../main';
   import ContextMenu from './ContextMenu.svelte';
   import { systemCommands } from '../lib/contracts/commands';
@@ -259,13 +260,29 @@
     // Get current settings
     const currentSettings = $settingsStore;
 
-    // Map theme setting to Monaco theme
+    monaco.editor.defineTheme('dscode-dark', {
+      base: 'vs-dark', inherit: true,
+      rules: [
+        {token: 'comment', foreground: '8390A7', fontStyle: 'italic'},
+        {token: 'keyword', foreground: 'C6A1FF'},
+        {token: 'string', foreground: '9DDBB5'},
+        {token: 'number', foreground: 'FFB788'},
+        {token: 'type', foreground: '74D3DC'},
+      ],
+      colors: {
+        'editor.background': '#101218', 'editor.foreground': '#DCE2EE',
+        'editorLineNumber.foreground': '#727F97', 'editorLineNumber.activeForeground': '#CDD5FF',
+        'editor.selectionBackground': '#343E67', 'editor.lineHighlightBackground': '#191D27',
+        'editorCursor.foreground': '#A4ADFF', 'editorIndentGuide.background1': '#272C38',
+        'editorWidget.background': '#191D27', 'editorWidget.border': '#323949',
+      },
+    });
     const getMonacoTheme = (theme: string) => {
       switch (theme) {
         case 'light':
-          return 'vs-light';
+          return 'vs';
         case 'dark':
-          return 'vs-dark';
+          return 'dscode-dark';
         case 'high-contrast':
           return 'hc-black';
         default:
@@ -280,6 +297,8 @@
       automaticLayout: true,
       fontSize: currentSettings.editor.fontSize,
       fontFamily: currentSettings.editor.fontFamily,
+      padding: {top: 10, bottom: 10},
+      lineHeight: 1.55,
       minimap: {
         enabled: currentSettings.editor.minimap,
       },
@@ -710,13 +729,9 @@
 </script>
 
 <div class="editor-area" role="main" aria-label="Editor">
-  <div class="tab-strip">
+  <div class="tab-strip" class:hidden={!tabs.length}>
   <div class="editor-tabs" role="tablist" aria-label="Open files" bind:this={editorTabsContainer}>
-    {#if tabs.length === 0}
-      <div class="empty-tabs">
-        <span class="empty-message">Open a file to start editing</span>
-      </div>
-    {:else}
+    {#if tabs.length}
       {#each tabs as tab (tab.id)}
         <div
           class="tab"
@@ -812,7 +827,8 @@
     </div>
   {/if}
 
-  <div class="panes" bind:this={panes}>
+  {#if !tabs.length}<Welcome />{/if}
+  <div class="panes" class:hidden={!tabs.length} bind:this={panes}>
   <div class="editor-container" class:focused={otherId && !sideFocused} style:flex-basis={otherId ? `${leftWidth}%` : '100%'} bind:this={editorContainer}>
     {#if monacoLoading}
       <div class="editor-loading">
@@ -871,6 +887,8 @@
     background: var(--color-bg-secondary);
   }
 
+  .tab-strip.hidden, .panes.hidden { display: none; }
+
   .pin, .split {
     display: grid;
     place-items: center;
@@ -893,19 +911,10 @@
     display: flex;
     background-color: var(--color-bg-secondary);
     border-bottom: 1px solid var(--color-border);
-    height: 35px;
+    height: var(--editor-tab-height);
     overflow-x: auto;
-  }
-
-  .empty-tabs {
-    display: flex;
-    align-items: center;
-    padding: 0 12px;
-  }
-
-  .empty-message {
-    font-size: 12px;
-    color: var(--color-text-secondary);
+    overflow-y: hidden;
+    scrollbar-width: none;
   }
 
   .tab {
@@ -913,8 +922,8 @@
     align-items: center;
     gap: 6px;
     padding: 0 12px;
-    height: 35px;
-    background-color: var(--color-bg-tertiary);
+    height: var(--editor-tab-height);
+    background-color: var(--color-bg-secondary);
     border: none;
     border-right: 1px solid var(--color-border);
     color: var(--color-text);
@@ -933,7 +942,10 @@
 
   .tab.active {
     background-color: var(--editor-bg);
+    color: var(--color-text);
   }
+
+  .tab:not(.active) { color: var(--color-text-secondary); }
 
   .tab:hover {
     background-color: var(--color-bg-tertiary);
@@ -948,6 +960,8 @@
   }
 
   .tab-icon {
+    display:flex;
+    color: var(--highlight);
     font-size: 14px;
     flex-shrink: 0;
   }
@@ -1029,9 +1043,9 @@
   .breadcrumbs {
     display: flex;
     align-items: center;
-    height: 22px;
+    height: 28px;
     padding: 0 12px;
-    background-color: var(--color-bg-secondary);
+    background-color: var(--editor-bg);
     border-bottom: 1px solid var(--color-border);
     font-size: 12px;
     color: var(--color-text-secondary);

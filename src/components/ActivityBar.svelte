@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
+  import { Files, Search, GitBranch, PlayCircle, Blocks, Settings, Box } from 'lucide-svelte';
+  const icons: Record<string, typeof Files> = {explorer: Files, search: Search, scm: GitBranch, debug: PlayCircle, extensions: Blocks};
   import { listen } from '@tauri-apps/api/event';
   import { activeActivity, type ActivityId } from '../lib/activity-store';
   import { registryCommands } from '../lib/contracts/commands';
@@ -82,13 +84,17 @@
   {#each activities as activity}
     <button
       class="activity-item"
-      class:active={currentActivity === activity.id}
+      class:active={sidebarVisible && currentActivity === activity.id}
       on:click={() => handleClick(activity.id)}
       title={activity.title}
       aria-label={activity.title}
-      aria-pressed={currentActivity === activity.id}
+      aria-pressed={sidebarVisible && currentActivity === activity.id}
     >
-      <span class="icon">{activity.icon || '📦'}</span>
+      {#if !icons[activity.id] && activity.icon}
+        <span class="icon">{activity.icon}</span>
+      {:else}
+        <svelte:component this={icons[activity.id] ?? Box} size={21} strokeWidth={1.65} />
+      {/if}
       {#if activity.badge_count || activity.badge_text}
         <span class="badge">
           {activity.badge_text || activity.badge_count}
@@ -105,23 +111,26 @@
     on:click={handleSettingsClick}
     aria-label="Settings"
   >
-    <span class="icon">⚙️</span>
+    <Settings size={21} strokeWidth={1.65} />
   </button>
 </div>
 
 <style>
   .activity-bar {
-    width: 48px;
+    flex: 0 0 var(--activity-bar-width);
+    border-right: 1px solid var(--color-border);
     background-color: var(--activity-bar-bg);
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 4px 0;
+    padding: 10px 0;
+    gap: 6px;
   }
 
   .activity-item {
-    width: 48px;
-    height: 48px;
+    width: 38px;
+    height: 38px;
+    border-radius: 8px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -133,21 +142,24 @@
   }
 
   .activity-item:hover {
+    color: var(--color-text);
     background-color: var(--activity-bar-item-hover);
   }
 
   .activity-item.active {
-    color: var(--color-text);
+    color: var(--highlight);
+    background: color-mix(in srgb, var(--color-accent) 17%, transparent);
   }
 
   .activity-item.active::before {
     content: '';
     position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 2px;
-    background-color: var(--color-accent);
+    left: -7px;
+    top: 8px;
+    bottom: 8px;
+    width: 3px;
+    border-radius: 0 3px 3px 0;
+    background: var(--highlight);
   }
 
   .icon {

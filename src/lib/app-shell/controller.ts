@@ -49,8 +49,8 @@ const MAX_PANEL_HEIGHT = 600;
 
 export function createDefaultAppShellState(): AppShellState {
   return {
-    sidebarVisible: true,
-    panelVisible: true,
+    sidebarVisible: false,
+    panelVisible: false,
     commandPaletteVisible: false,
     quickOpenVisible: false,
     metricsVisible: false,

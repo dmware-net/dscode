@@ -17,11 +17,11 @@
   function getMonacoTheme(theme: string): string {
     switch (theme) {
       case 'light':
-        return 'vs-light';
+        return 'vs';
       case 'high-contrast':
         return 'hc-black';
       default:
-        return 'vs-dark';
+        return 'dscode-dark';
     }
   }
 

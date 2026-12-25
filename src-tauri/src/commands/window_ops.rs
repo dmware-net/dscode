@@ -6,10 +6,35 @@ use tauri::{AppHandle, Manager, State, Window};
 
 use crate::session::SessionManager;
 
+#[cfg(windows)]
+fn set_background_memory(window: &tauri::WebviewWindow, hidden: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+    let _ = window.with_webview(move |view| unsafe {
+        let Ok(core) = view.controller().CoreWebView2() else { return };
+        let Ok(core) = core.cast::<ICoreWebView2_19>() else { return };
+        let level = if hidden {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        if let Err(error) = core.SetMemoryUsageTargetLevel(level) {
+            tracing::debug!("WebView2 memory target unavailable: {error}");
+        }
+    });
+}
+
 /// Hide window instead of closing it - enables instant "reopening"
 #[tauri::command]
 pub fn minimize_to_tray(window: Window) -> Result<(), String> {
     window.hide().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if let Some(webview) = window.get_webview_window(window.label()) {
+        set_background_memory(&webview, true);
+    }
     info!("[WindowPersistence] Window hidden");
     Ok(())
 }
@@ -18,7 +43,10 @@ pub fn minimize_to_tray(window: Window) -> Result<(), String> {
 #[tauri::command]
 pub fn restore_from_tray(app: AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("main") {
+        #[cfg(windows)]
+        set_background_memory(&window, false);
         window.show().map_err(|e| e.to_string())?;
+        window.unminimize().map_err(|e| e.to_string())?;
         window.set_focus().map_err(|e| e.to_string())?;
         info!("[WindowPersistence] Window restored");
     }

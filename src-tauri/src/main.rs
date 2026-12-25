@@ -30,6 +30,7 @@ fn main() {
     let lsp_manager = LspManager::new();
 
     bootstrap::configure_builder(tauri::Builder::default(), lsp_manager)
+        .manage(ClowdSession::default())
         .invoke_handler(tauri::generate_handler![
             read_file,
             write_file,
@@ -47,6 +48,12 @@ fn main() {
             search_files,
             git_status,
             get_app_version,
+            check_app_update,
+            open_app_releases,
+            open_clowd_download,
+            clowd_status,
+            clowd_chat,
+            stop_clowd,
             start_extension_host,
             get_extensions_dir,
             install_extension,

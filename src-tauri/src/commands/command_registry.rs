@@ -193,6 +193,14 @@ impl CommandRegistry {
                 when: None,
             },
             CommandInfo {
+                id: "dscode.clowd".to_string(),
+                label: "Clowd: Open Local AI".to_string(),
+                category: Some("Clowd".to_string()),
+                owner: "__builtin__".to_string(),
+                keybinding: Some("Ctrl+Shift+I".to_string()),
+                when: None,
+            },
+            CommandInfo {
                 id: "dscode.toggleResourceMetrics".to_string(),
                 label: "Developer: Toggle Resource Metrics".to_string(),
                 category: Some("Developer".to_string()),

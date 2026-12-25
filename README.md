@@ -9,6 +9,12 @@
 [![Tauri](https://img.shields.io/badge/tauri-%2324C8DB.svg?style=flat&logo=tauri&logoColor=white)](https://tauri.app/)
 [![Svelte](https://img.shields.io/badge/svelte-%23f1413d.svg?style=flat&logo=svelte&logoColor=white)](https://svelte.dev/)
 
+### Local AI with Clowd
+
+Open **Clowd** in the toolbar or press **Ctrl+Shift+I** (**Cmd+Shift+I** on macOS). Choose [Get Clowd](https://github.com/local-llm-net/clowd/releases/latest) to download the optional companion. In Clowd, load a chat model under **Models**, then choose **Coding → API Server → Start Server**. Return to DSCode and select **Reconnect**.
+
+DSCode checks `127.0.0.1:11435/health` and uses the model loaded in Clowd. If API authentication is enabled, set `CLOWD_API_KEY` in DSCode's environment before starting the editor. Only attach code you want to share: **Selection** captures the highlighted text, and **Edit** lets you review a diff before applying an undoable change. Each prompt includes up to four previous exchanges with their selections. Hiding the panel keeps the conversation in memory; **New chat** clears it.
+
 **Ecosystem**
 
 [![crates.io: dscode-core](https://img.shields.io/crates/v/dscode-core?label=dscode-core)](https://crates.io/crates/dscode-core)
@@ -232,6 +238,8 @@ Production artefacts land in:
 - **Windows x64:** `target/release/bundle/nsis/*-setup.exe` and `target/release/bundle/msi/*.msi`
 
 The [Windows installers workflow](https://github.com/dmware-net/dscode/actions/workflows/windows-installers.yml) uploads both packages after testing them. See [local installer checks](docs/development/desktop-workflows.md#windows-installers).
+
+To upgrade on Windows, use **Settings → Updates**, save your work, quit DSCode from the tray and run the same type of installer again. See [Windows upgrade instructions](docs/development/desktop-workflows.md#upgrading-windows-installations).
 
 ### Test and lint
 

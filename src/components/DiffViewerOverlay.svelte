@@ -17,6 +17,9 @@
     <div class="diff-container" role="dialog" aria-modal="true" aria-label="File diff viewer">
       <div class="diff-toolbar">
         <span class="diff-title">{diffState.filePath}</span>
+        {#if diffState.apply}
+          <button class="accept" on:click={diffState.apply}>Apply selection edit</button>
+        {/if}
         <button class="diff-close" on:click={closeDiff} title="Close">&times;</button>
       </div>
       <div class="diff-content">
@@ -32,6 +35,7 @@
 {/if}
 
 <style>
+  .accept { margin-left:auto; margin-right:12px; background:var(--color-accent); color:var(--color-text-on-accent); border:0; border-radius:5px; padding:6px 12px; cursor:pointer; }
   .diff-overlay {
     position: fixed;
     top: 0;

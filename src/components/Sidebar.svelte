@@ -1,10 +1,9 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
-  import { open } from '@tauri-apps/plugin-dialog';
   import { workspaceStore } from '../stores/workspace';
   import { openDocument } from '../lib/open-document';
-  import { addWorkspaceFolder } from '../stores/session';
+  import { handleOpenFolderDialog as openFolder } from '../stores/session';
   import VirtualList from './VirtualList.svelte';
   import type { VirtualListOptions } from './VirtualList.svelte';
   import type { VirtualTreeRow } from '../lib/composables/useVirtualTree';
@@ -134,20 +133,6 @@
       extensionViews = extensionViews;
     } catch (error) {
       console.error('Failed to load extension views:', error);
-    }
-  }
-
-  async function openFolder() {
-    const selected = await open({
-      directory: true,
-      multiple: false,
-      title: 'Open Folder',
-    });
-
-    if (selected && typeof selected === 'string') {
-      await addWorkspaceFolder(selected);
-      workspaceStore.setRootPath(selected);
-      await loadWorkspace(selected);
     }
   }
 
@@ -301,7 +286,7 @@
 <div class="sidebar" role="complementary" aria-label="Sidebar">
   {#if currentActivity === 'explorer'}
     <div class="sidebar-header">
-      <h3>EXPLORER</h3>
+      <h3>{$workspaceStore.rootPath?.split(/[\\/]/).filter(Boolean).pop() || 'Explorer'}</h3>
       <button class="open-folder-btn" on:click={openFolder} title="Open Folder">
         <FolderOpen size={18} />
       </button>
@@ -310,7 +295,7 @@
     <div class="sidebar-content">
       {#if fileTree.length === 0}
         <div class="empty-state">
-          <p>No folder opened</p>
+          <p>{$workspaceStore.rootPath ? 'No visible files in this folder.' : 'Open a project to browse its files.'}</p>
           <button on:click={openFolder}>Open Folder</button>
         </div>
       {:else}
@@ -418,7 +403,8 @@
   }
 
   .sidebar-header {
-    padding: 8px 16px;
+    padding: 0 12px 0 16px;
+    height: var(--editor-tab-height);
     border-bottom: 1px solid var(--color-border);
     display: flex;
     justify-content: space-between;
@@ -427,6 +413,10 @@
   }
 
   .sidebar-header h3 {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-transform: uppercase;
     font-size: 11px;
     font-weight: 600;
     color: var(--color-text-secondary);
@@ -457,7 +447,7 @@
 
   .empty-state {
     padding: 20px;
-    text-align: center;
+    line-height: 1.6;
     color: var(--color-text-secondary);
   }
 
@@ -466,16 +456,16 @@
   }
 
   .empty-state button {
-    background-color: var(--color-accent);
-    color: var(--color-text-on-accent);
-    border: none;
+    background-color: var(--color-bg-tertiary);
+    color: var(--color-text);
+    border: 1px solid var(--color-border);
     padding: 6px 12px;
     border-radius: 4px;
     cursor: pointer;
   }
 
   .empty-state button:hover {
-    background-color: var(--color-accent-hover);
+    border-color: var(--highlight);
   }
 
   .tree-row {
@@ -520,7 +510,8 @@
     display: flex;
     align-items: center;
     flex-shrink: 0;
-    margin-right: 4px;
+    color: var(--highlight);
+    margin-right: 7px;
   }
 
   .tree-name {

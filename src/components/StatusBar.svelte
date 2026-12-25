@@ -1,5 +1,8 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
+  import { Terminal } from 'lucide-svelte';
+  import { executeCommand } from '../lib/command-dispatcher';
+  import { startupPhase } from '../stores/startup';
   import { editorStore } from '../stores/editor';
   import { workspaceStore } from '../stores/workspace';
   import {
@@ -13,7 +16,7 @@
   import { extensionCommands, systemCommands } from '../lib/contracts/commands';
   import { WindowEventName, dispatchWindowEvent } from '../lib/contracts/events';
 
-  let branch = 'main';
+  let branch = '';
   let line = 1;
   let column = 1;
   let encoding = 'UTF-8';
@@ -177,7 +180,7 @@
     {/each}
 
     {#if branch}
-      <button class="status-item" title="Source Control">
+      <button class="status-item" title="Source Control" on:click={() => executeCommand('workbench.view.scm')}>
         <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
           <path
             d="M11.5 1a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zm0 1a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM4.5 8a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7zm0 1a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM8 5.5a.5.5 0 0 1 .5.5v5a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5z"
@@ -232,33 +235,29 @@
       </button>
     {/each}
 
-    <button class="status-item" title="Go to Line/Column">
+    {#if $editorStore.activeTabId}
+    <button class="status-item" title="Go to Line/Column" on:click={() => $editorStore.monacoInstance?.getAction('editor.action.gotoLine')?.run()}>
       Ln {line}, Col {column}
     </button>
 
-    <button class="status-item" title="Select Encoding">
-      {encoding}
-    </button>
-
-    <button class="status-item" title="Select Language Mode">
-      {language}
-    </button>
-
-    <button class="status-item" title="Feedback">
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor">
-        <path
-          d="M2 1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h9.586a2 2 0 0 1 1.414.586l2 2V2a1 1 0 0 0-1-1H2zm12-1a2 2 0 0 1 2 2v12.793a.5.5 0 0 1-.854.353l-2.853-2.853a1 1 0 0 0-.707-.293H2a2 2 0 0 1-2-2V2a2 2 0 0 1 2-2h12z"
-        />
-      </svg>
+    <span>{encoding}</span>
+    <span>{language}</span>
+    {:else}
+      <span class:ready={$startupPhase === 'Ready'}>{$startupPhase === 'Ready' ? 'Ready' : $startupPhase === 'Error' ? 'Session error' : 'Starting…'}</span>
+    {/if}
+    <button class="status-item" title="Toggle panel" aria-label="Toggle panel" on:click={togglePanel}>
+      <Terminal size={14} />
     </button>
   </div>
 </div>
 
 <style>
   .status-bar {
-    height: 22px;
-    background-color: var(--color-accent);
-    color: var(--color-text-on-accent);
+    flex: 0 0 var(--status-bar-height);
+    border-top: 1px solid var(--color-border);
+    background-color: var(--activity-bar-bg);
+    color: var(--color-text-secondary);
+    overflow:hidden;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -270,7 +269,16 @@
   .status-right {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 14px;
+    height: 100%;
+  }
+
+  .status-item span { display:flex; align-items:center; gap:5px; }
+  .ready::before {
+    content:'';
+    display:inline-block;
+    width:6px; height:6px; border-radius:50%; background:#61d8ab;
+    margin-right:7px; vertical-align:2px;
   }
 
   .status-message {
@@ -283,7 +291,8 @@
   .status-item {
     background: none;
     border: none;
-    color: var(--color-text-on-accent);
+    color: inherit;
+    gap: 5px;
     cursor: pointer;
     padding: 0 6px;
     height: 100%;
@@ -303,6 +312,7 @@
   }
 
   .status-item:hover {
-    background-color: var(--color-accent-hover);
+    background-color: var(--color-surface-hover);
+    color: var(--color-text);
   }
 </style>

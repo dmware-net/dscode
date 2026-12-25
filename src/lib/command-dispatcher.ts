@@ -239,6 +239,7 @@ const builtinCommandHandlers: Record<string, CommandHandler> = {
   'workbench.view.scm': () => focusActivity('scm'),
   'workbench.view.extensions': () => dispatchWindowEvent(WindowEventName.openExtensions),
   'workbench.action.openSettings': () => dispatchWindowEvent(WindowEventName.openSettings),
+  'dscode.clowd': () => dispatchWindowEvent(WindowEventName.openClowd),
   'workbench.action.reloadWindow': () => window.location.reload(),
   'workbench.action.navigateBack': () => editorStore.navigate(-1),
   'workbench.action.navigateForward': () => editorStore.navigate(1),

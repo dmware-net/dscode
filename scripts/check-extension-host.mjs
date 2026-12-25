@@ -30,7 +30,7 @@ let watcher;
 let deadline;
 try {
   await Promise.all([
-    fixture('library', {contributes: {commands: [{command: 'dscodeprobe.answer', title: 'Probe Answer'}]}}, `
+    fixture('library', {activationEvents: ['onLanguage:python', 'onDebugResolve:python', 'workspaceContains:pyproject.toml'], contributes: {commands: [{command: 'dscodeprobe.answer', title: 'Probe Answer'}]}}, `
       const vscode = require('vscode');
       exports.activate = context => {
         context.subscriptions.push(vscode.commands.registerCommand('dscodeprobe.answer', n => n + 1));

@@ -8,7 +8,7 @@
   import { editorStore } from '../stores/editor';
   import { workspaceStore } from '../stores/workspace';
   import { invoke } from '@tauri-apps/api/core';
-  import { Plus, X, ChevronUp, ChevronDown } from 'lucide-svelte';
+  import { Plus, X, ChevronUp, ChevronDown, TriangleAlert, List, Bug, TerminalSquare, FlaskConical, History } from 'lucide-svelte';
   import { outputChannelReveal } from '../stores/outputChannels';
   import { WindowEventName, dispatchWindowEvent } from '../lib/contracts/events';
   import { problemCountsStore } from '../stores/problems';
@@ -23,12 +23,12 @@
   $: tests = projectTests($workspaceStore.fileTree.filter(node => node.node_type === 'file').map(node => node.name));
 
   const panels = [
-    { id: 'problems', label: 'Problems', icon: '⚠️' },
-    { id: 'output', label: 'Output', icon: '📤' },
-    { id: 'debug', label: 'Debug Console', icon: '🐛' },
-    { id: 'terminal', label: 'Terminal', icon: '💻' },
-    { id: 'tests', label: 'Tests', icon: '🧪' },
-    { id: 'git-history', label: 'Git History', icon: '📜' },
+    { id: 'problems', label: 'Problems', icon: TriangleAlert },
+    { id: 'output', label: 'Output', icon: List },
+    { id: 'debug', label: 'Debug Console', icon: Bug },
+    { id: 'terminal', label: 'Terminal', icon: TerminalSquare },
+    { id: 'tests', label: 'Tests', icon: FlaskConical },
+    { id: 'git-history', label: 'Git History', icon: History },
   ];
 
   interface TerminalTab {
@@ -93,7 +93,7 @@
         class:active={activePanel === panel.id}
         on:click={() => (activePanel = panel.id)}
       >
-        <span class="panel-icon">{panel.icon}</span>
+        <svelte:component this={panel.icon} size={14} strokeWidth={1.7} />
         <span class="panel-label">{panel.label}</span>
         {#if panel.id === 'problems' && (problemCounts.errors > 0 || problemCounts.warnings > 0)}
           <span class="problem-badge">
@@ -251,10 +251,6 @@
   .panel-tab.active {
     color: var(--color-text);
     border-bottom-color: var(--color-accent);
-  }
-
-  .panel-icon {
-    font-size: 14px;
   }
 
   .problem-badge {

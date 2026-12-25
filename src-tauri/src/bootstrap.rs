@@ -110,20 +110,12 @@ fn build_tray(app: &mut tauri::App<Wry>) -> SetupResult {
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click { button: tauri::tray::MouseButton::Left, .. } = event {
-                if let Some(window) = tray.app_handle().get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    info!("[Tray] Window restored via tray click");
-                }
+                let _ = crate::commands::restore_from_tray(tray.app_handle().clone());
             }
         })
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    info!("[Tray] Window restored via menu");
-                }
+                let _ = crate::commands::restore_from_tray(app.clone());
             }
             "quit" => {
                 info!("[Tray] Quit requested");

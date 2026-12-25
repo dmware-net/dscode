@@ -1093,7 +1093,7 @@ dependencies = [
 
 [[package]]
 name = "dscode"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1136,6 +1136,8 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "walkdir",
+ "webview2-com",
+ "windows-core 0.61.2",
  "zip",
 ]
 

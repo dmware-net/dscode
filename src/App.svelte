@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import ActivityBar from './components/ActivityBar.svelte';
+  import WorkbenchBar from './components/WorkbenchBar.svelte';
+  import { WindowEventName } from './lib/contracts/events';
   import Sidebar from './components/Sidebar.svelte';
   import EditorArea from './components/EditorArea.svelte';
   import PanelArea from './components/PanelArea.svelte';
@@ -59,6 +61,23 @@
   let shellState = createDefaultAppShellState();
   let panelMounted = false;
   let panelMaximized = false;
+  let clowd = false;
+  let clowdWidth = 354;
+  let viewport = window.innerWidth;
+  let wasOpen = false;
+  let wasCompact = false;
+  $: arrangePanels(clowd, shellState.sidebarVisible, viewport < 1000);
+
+  function arrangePanels(open: boolean, sidebar: boolean, compact: boolean) {
+    if (compact && open && sidebar) {
+      if (!wasOpen || !wasCompact) shellState.sidebarVisible = false;
+      else clowd = false;
+    }
+    wasOpen = clowd;
+    wasCompact = compact;
+  }
+  let companion: Promise<typeof import('./components/Clowd.svelte')> | undefined;
+  $: if (clowd && !companion) companion = import('./components/Clowd.svelte');
   $: if (shellState.panelVisible) panelMounted = true;
 
   // Drive splash screen visibility from the startup state machine
@@ -88,6 +107,8 @@
       toastStore.show({ type: 'error', message: `Session recovery unavailable: ${error}` });
     });
     appShellController.initialize();
+    const openClowd = () => { clowd = true; };
+    window.addEventListener(WindowEventName.openClowd, openClowd);
 
     const handleWindowError = (event: ErrorEvent) => {
       setAppError(event.error ?? new Error(event.message));
@@ -102,6 +123,7 @@
 
     return () => {
       void debugEvents.then(stop => stop?.());
+      window.removeEventListener(WindowEventName.openClowd, openClowd);
       void recovery.then((stop) => stop?.());
       window.removeEventListener('error', handleWindowError);
       window.removeEventListener('unhandledrejection', handleUnhandledRejection);
@@ -115,7 +137,9 @@
   });
 </script>
 
+<svelte:window bind:innerWidth={viewport} />
 <main class="app theme-{theme}">
+  <WorkbenchBar sidebar={shellState.sidebarVisible} panel={shellState.panelVisible} bind:clowd />
   <div class="layout">
     <ActivityBar bind:sidebarVisible={shellState.sidebarVisible} />
 
@@ -149,6 +173,20 @@
         </div>
       {/if}
     </div>
+    {#if companion}
+      {#if clowd}
+        <ResizeHandle direction="horizontal" on:resize={event => clowdWidth = Math.max(290, Math.min(660, clowdWidth - event.detail.delta))} />
+      {/if}
+      <div class="companion" hidden={!clowd} style:width={`${clowdWidth}px`}>
+        {#await companion}
+          <p>Opening Clowd…</p>
+        {:then module}
+          <svelte:component this={module.default} visible={clowd} onClose={() => clowd = false} />
+        {:catch}
+          <p>Unable to load Clowd. Reload DSCode to try again.</p>
+        {/await}
+      </div>
+    {/if}
   </div>
 
   <StatusBar />
@@ -210,6 +248,15 @@
 
 <style>
   .main-content > .concealed { display: none; }
+  .companion {
+    max-width: min(48vw, 660px);
+    flex-shrink: 0;
+    background: var(--color-bg-secondary);
+    border-left: 1px solid var(--color-border);
+  }
+  .companion > p { padding:16px; }
+  .layout:has(.companion:not([hidden])) .sidebar-container { max-width: 25vw; }
+  .layout:has(.sidebar-container) .companion { max-width: min(36vw, 660px); }
   .app {
     display: flex;
     flex-direction: column;

@@ -196,6 +196,8 @@ impl DebugAdapter {
         }
 
         let mut cmd = TokioCommand::new(&self.adapter_command);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
         cmd.kill_on_drop(true).args(&self.adapter_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

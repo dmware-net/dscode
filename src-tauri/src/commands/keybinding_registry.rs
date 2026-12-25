@@ -248,6 +248,14 @@ impl KeybindingRegistry {
                 args: None,
             },
             Keybinding {
+                command: "dscode.clowd".to_string(),
+                key: format!("{}+Shift+I", modifier),
+                when: None,
+                platform: None,
+                owner: "__builtin__".to_string(),
+                args: None,
+            },
+            Keybinding {
                 command: "dscode.toggleResourceMetrics".to_string(),
                 key: format!("{}+Shift+M", modifier),
                 when: None,

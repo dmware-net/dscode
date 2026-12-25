@@ -116,31 +116,36 @@ pub async fn read_directory(
             .map_err(|e| PathValidator::sanitize_error(&format!("{}", e)))?;
         let mut nodes = Vec::new();
         for entry in entries.flatten() {
-            let entry_path = entry.path();
-            let path_str_inner = Path::new(&path).join(entry.file_name()).to_string_lossy().to_string();
             if let Some(name) = entry.file_name().to_str() {
                 if name.starts_with('.') || name == "node_modules" || name == "target" {
                     continue;
                 }
-                let is_dir = entry_path.is_dir();
+                let is_dir = entry_is_directory(&entry);
                 let node = FileNode {
                     name: name.to_string(),
-                    path: path_str_inner,
+                    path: Path::new(&path).join(name).to_string_lossy().into_owned(),
                     node_type: if is_dir { "directory".to_string() } else { "file".to_string() },
                     children: None,
                 };
                 nodes.push(node);
             }
         }
-        nodes.sort_by(|a, b| match (a.node_type.as_str(), b.node_type.as_str()) {
-            ("directory", "file") => std::cmp::Ordering::Less,
-            ("file", "directory") => std::cmp::Ordering::Greater,
-            _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-        });
+        sort_nodes(&mut nodes);
         Ok(nodes)
     })
     .await
     .map_err(|e| format!("Task failed: {}", e))?
+}
+
+fn entry_is_directory(entry: &fs::DirEntry) -> bool {
+    match entry.file_type() {
+        Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+        _ => entry.path().is_dir(),
+    }
+}
+
+fn sort_nodes(nodes: &mut [FileNode]) {
+    nodes.sort_by_cached_key(|node| (node.node_type != "directory", node.name.to_lowercase()));
 }
 
 fn read_dir_recursive(
@@ -155,18 +160,15 @@ fn read_dir_recursive(
     let mut nodes = Vec::new();
 
     for entry in entries.flatten() {
-        let entry_path = entry.path();
-        let path_str = entry_path.to_string_lossy().to_string();
-
         if let Some(name) = entry.file_name().to_str() {
             if name.starts_with('.') || name == "node_modules" || name == "target" {
                 continue;
             }
 
-            let is_dir = entry_path.is_dir();
+            let path_str = entry.path().to_string_lossy().into_owned();
+            let is_dir = entry_is_directory(&entry);
             let node = FileNode {
                 name: name.to_string(),
-                path: path_str.clone(),
                 node_type: if is_dir { "directory".to_string() } else { "file".to_string() },
                 children: if is_dir {
                     Some(
@@ -176,17 +178,14 @@ fn read_dir_recursive(
                 } else {
                     None
                 },
+                path: path_str,
             };
 
             nodes.push(node);
         }
     }
 
-    nodes.sort_by(|a, b| match (a.node_type.as_str(), b.node_type.as_str()) {
-        ("directory", "file") => std::cmp::Ordering::Less,
-        ("file", "directory") => std::cmp::Ordering::Greater,
-        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-    });
+    sort_nodes(&mut nodes);
 
     Ok(nodes)
 }
@@ -463,6 +462,22 @@ pub async fn search_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explorer_orders_directories_first_and_ignores_build_output() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["target", "Zebra", "alpha", "node_modules"] {
+            fs::create_dir(root.path().join(name)).unwrap();
+        }
+        for name in [".hidden", "Bravo.txt", "a.txt"] {
+            fs::write(root.path().join(name), "").unwrap();
+        }
+        let nodes = read_dir_recursive(root.path().to_str().unwrap(), 0, 2).unwrap();
+        let names: Vec<_> = nodes.iter().map(|node| node.name.as_str()).collect();
+        assert_eq!(names, ["alpha", "Zebra", "a.txt", "Bravo.txt"]);
+        assert!(nodes[0].children.is_some());
+        assert!(nodes[2].children.is_none());
+    }
 
     #[test]
     #[ignore = "manual cached Quick Open timing"]

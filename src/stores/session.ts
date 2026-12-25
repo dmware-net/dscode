@@ -582,7 +582,7 @@ async function handleLanguageConfigurationChanged(data: any): Promise<void> {
   }
 }
 
-async function handleOpenFolderDialog(): Promise<void> {
+export async function handleOpenFolderDialog(): Promise<void> {
   try {
     const selected = await open({
       directory: true,
@@ -592,17 +592,18 @@ async function handleOpenFolderDialog(): Promise<void> {
 
     if (selected && typeof selected === 'string') {
       await addWorkspaceFolder(selected);
-      workspaceStore.setRootPath(selected);
       const tree = await invoke<any[]>('read_directory', { path: selected });
+      workspaceStore.setRootPath(selected);
       workspaceStore.setFileTree(
         tree.map((node: any) => ({
           ...node,
           dirState: node.node_type === 'directory' ? 'Collapsed' : undefined,
         }))
       );
+      await executeCommand('workbench.view.explorer');
     }
   } catch (error) {
-    console.error('[Session] Failed to open folder dialog:', error);
+    toastStore.show({type: 'error', message: `Could not open folder: ${error}`});
   }
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "dscode",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "A fully hackable Visual Studio Code alternative. Built in Rust.",
   "keywords": [
     "vscode-alternative",

@@ -17,6 +17,22 @@ Use a clean Windows test account with no DSCode installation or running instance
 
 The **Windows installers** GitHub Actions workflow runs on pushes to `main` and `master`, pull requests and manual dispatch. Download `DSCode-windows-x64` from a successful run. Tagged releases use the separate **Release** workflow.
 
+### Upgrading Windows installations
+
+Open **Settings → Updates → Check for updates** to compare your version with the latest stable GitHub release. This request runs only when you click the button. **Open GitHub releases** opens the official download page. On older builds, go directly to [GitHub Releases](https://github.com/dmware-net/dscode/releases/latest).
+
+1. Download the same package type you originally installed. Setup EXE installs for the current user. MSI installs for all users and needs administrator rights. For a portable ZIP, extract the new archive to a fresh directory.
+2. Save your work, stop running tasks and select **Quit** from the DSCode tray menu. Closing the window leaves DSCode running.
+3. Run the new installer and keep the existing directory. You can upgrade without uninstalling first. Reopen DSCode and check the installed version in Settings.
+
+The installers retain the application identity and the MSI upgrade code from 0.3.0. Downgrades are disabled. The update check does not download or execute packages.
+
+To exercise an upgrade locally, keep both builds in the bundle directories and run `npm run check:installers -- -UpgradeFrom 0.3.0`. Add `-InstallMsi` on an elevated test runner. The checks launch the application before and after the upgrade and verify that Windows reports a single installed copy at the expected version. CI generates a lower-version package from the current executable to exercise installer behavior; use a real previous build to test changes to application data.
+
+### Windows background performance
+
+When DSCode hides in the tray, it requests WebView2's low memory target. Restoring the window requests normal memory use. Older runtimes without this interface keep their default behavior. Terminals and extension processes can keep running. Run `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts/measure-desktop.ps1 -SampleTray` to compare visible and hidden process-tree memory in an isolated browser profile.
+
 ## Editing
 
 - Press **Ctrl+P** for Quick Open and **Ctrl+Shift+P** for commands. Quick Open caches paths for up to 30 seconds and uses an estimated 48 MiB index budget. Larger trees fall back to filesystem scans. External changes may take up to 30 seconds to appear when a watcher is unavailable.

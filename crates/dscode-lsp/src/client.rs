@@ -159,6 +159,8 @@ impl LspClient {
         }
 
         let mut cmd = TokioCommand::new(&self.server_command);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000);
         cmd.args(&self.server_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

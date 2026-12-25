@@ -5,6 +5,7 @@ export interface DiffState {
   originalContent: string;
   modifiedContent: string;
   language: string;
+  apply?: () => void;
 }
 
 export const diffStore = writable<DiffState | null>(null);

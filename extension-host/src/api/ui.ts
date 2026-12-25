@@ -5,6 +5,7 @@
  */
 
 import { ExtensionHostBridge } from '../bridge';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Disposable, Event, EventEmitter } from './events';
 import { Uri } from './uri';
 import { ThemeColor, ThemeIcon } from './common';
@@ -424,7 +425,7 @@ type TreeProviderEntry<T = unknown> = {
 };
 
 export class UIAPI {
-  private currentExtensionId = '__core__';
+  private owner = new AsyncLocalStorage<string>();
   private treeProviders = new Map<string, TreeProviderEntry>();
 
   constructor(private bridge: ExtensionHostBridge) {
@@ -451,17 +452,11 @@ export class UIAPI {
   }
 
   async runWithExtension<T>(extensionId: string, callback: () => Promise<T>): Promise<T> {
-    const previous = this.currentExtensionId;
-    this.currentExtensionId = extensionId || '__core__';
-    try {
-      return await callback();
-    } finally {
-      this.currentExtensionId = previous;
-    }
+    return this.owner.run(extensionId, callback);
   }
 
   private currentOwner(): string {
-    return this.currentExtensionId || '__core__';
+    return this.owner.getStore() || '__core__';
   }
 
   private async handleTreeGetChildren(payload: Record<string, unknown>) {

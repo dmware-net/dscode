@@ -5,7 +5,7 @@
  */
 
 import { ExtensionHostBridge } from '../bridge';
-import { TextDocument, Position, Range } from './textDocument';
+import { TextDocument, TextDocumentAPI, Position, Range } from './textDocument';
 
 export class Selection extends Range {
   public readonly anchor: Position;
@@ -95,7 +95,11 @@ export class WorkspaceEdit {
     return this._edits.has(uri.path);
   }
 
-  delete(uri: { path: string }): boolean {
+  delete(uri: { path: string }, range?: Range): boolean {
+    if (range) {
+      this.replace(uri, range, '');
+      return true;
+    }
     return this._edits.delete(uri.path);
   }
 
@@ -234,19 +238,19 @@ export class TextEditor {
   }
 
   async edit(callback: (editBuilder: TextEditorEdit) => void): Promise<boolean> {
+    const version = this.document.version;
     const editBuilder = new TextEditorEdit();
     callback(editBuilder);
+    if (!editBuilder.getEdits().length && !editBuilder.getEndOfLine()) return true;
 
     try {
       const result = await this.bridge.request('applyEdits', {
-        uri: this.document.uri.fsPath,
+        uri: this.document.fileName,
+        version,
         edits: editBuilder.getEdits(),
         endOfLine: editBuilder.getEndOfLine()
-      }) as { content?: string; version?: number } | null;
-      if (result?.content) {
-        this.document.updateContent(result.content, result?.version);
-      }
-      return true;
+      }) as { success: boolean };
+      return result.success;
     } catch (error) {
       console.error('[TextEditor] Edit failed:', error);
       return false;
@@ -260,14 +264,12 @@ export class TextEditor {
     try {
       const snippetText = typeof snippet === 'string' ? snippet : snippet.value;
       const result = await this.bridge.request('insertSnippet', {
-        uri: this.document.uri.fsPath,
+        uri: this.document.fileName,
+        version: this.document.version,
         snippet: snippetText,
         location
-      }) as { content?: string; version?: number } | null;
-      if (result?.content) {
-        this.document.updateContent(result.content, result?.version);
-      }
-      return true;
+      }) as { success: boolean };
+      return result.success;
     } catch (error) {
       console.error('[TextEditor] Insert snippet failed:', error);
       return false;
@@ -358,29 +360,49 @@ export class TextEditorAPI {
   private editors = new Map<string, TextEditor>();
   private activeEditor: TextEditor | undefined;
 
-  constructor(private bridge: ExtensionHostBridge) {
+  constructor(private bridge: ExtensionHostBridge, private documents?: TextDocumentAPI) {
     this.setupListeners();
   }
 
   private setupListeners(): void {
+    this.bridge.on('textDocumentClosed', ({uri}) => {
+      const editor = this.editors.get(uri);
+      this.editors.delete(uri);
+      if (editor && editor === this.activeEditor) {
+        this.activeEditor = undefined;
+        this.bridge.emit('activeTextEditorChanged', undefined);
+      }
+      this.bridge.emit('visibleTextEditorsChanged', this.getAllEditors());
+    });
     // Listen for editor changes from main process
     this.bridge.on('activeEditorChanged', (data: any) => {
+      const visible: string[] = data.visible ?? [data.uri];
+      for (const path of this.editors.keys()) if (!visible.includes(path)) this.editors.delete(path);
+      for (const path of visible) {
+        const doc = this.documents?.getDocument(path);
+        if (doc && !this.editors.has(path)) this.createEditor(doc);
+      }
       const editor = this.editors.get(data.uri);
       this.activeEditor = editor;
+      this.bridge.emit('visibleTextEditorsChanged', this.getAllEditors());
+      this.bridge.emit('activeTextEditorChanged', editor);
     });
 
     this.bridge.on('selectionChanged', (data: any) => {
       const editor = this.editors.get(data.uri);
       if (editor && data.selection) {
-        editor.selection = data.selection;
-        editor.selections = data.selections || [data.selection];
+        editor.selections = (data.selections || [data.selection]).map((s: any) =>
+          new Selection(s.anchor.line, s.anchor.character, s.active.line, s.active.character));
+        editor.selection = editor.selections[0];
+        this.bridge.emit('textEditorSelectionChanged', { textEditor: editor, selections: editor.selections });
       }
     });
 
     this.bridge.on('visibleRangesChanged', (data: any) => {
       const editor = this.editors.get(data.uri);
       if (editor && Array.isArray(data.ranges)) {
-        editor.visibleRanges = data.ranges;
+        editor.visibleRanges = data.ranges.map((r: any) => new Range(r.start.line, r.start.character, r.end.line, r.end.character));
+        this.bridge.emit('textEditorVisibleRangesChanged', { textEditor: editor, visibleRanges: editor.visibleRanges });
       }
     });
   }
@@ -401,7 +423,8 @@ export class TextEditorAPI {
       }
     );
 
-    this.editors.set(document.uri.fsPath, editor);
+    editor.selections = [editor.selection];
+    this.editors.set(document.fileName, editor);
     return editor;
   }
 

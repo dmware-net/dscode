@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import ActivityBar from './components/ActivityBar.svelte';
+  import WorkbenchBar from './components/WorkbenchBar.svelte';
+  import { WindowEventName } from './lib/contracts/events';
   import Sidebar from './components/Sidebar.svelte';
   import EditorArea from './components/EditorArea.svelte';
   import PanelArea from './components/PanelArea.svelte';
@@ -25,6 +27,9 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { startupPhase } from './stores/startup';
   import { startupController } from './lib/startup/controller';
+  import { cleanupSession } from './stores/session';
+  import { startRecovery } from './lib/recovery';
+  import { toastStore } from './lib/error-handler';
   import { updateSplashVisibility } from './lib/startup/splash';
 
   $: theme = $settingsStore.theme.colorTheme;
@@ -32,7 +37,7 @@
   $: {
     const rootPath = $workspaceStore.rootPath;
     if (rootPath) {
-      const folderName = rootPath.split('/').pop() || rootPath.split('\\').pop() || rootPath;
+      const folderName = rootPath.split(/[\\/]/).pop() || rootPath;
       const title = `${folderName} - DSCode`;
       document.title = title;
       try {
@@ -50,7 +55,30 @@
     }
   }
 
+  import { listenForDebugEvents } from './lib/debug-session';
+  import { keybindingManager } from './lib/keybinding-manager';
+
   let shellState = createDefaultAppShellState();
+  let panelMounted = false;
+  let panelMaximized = false;
+  let clowd = false;
+  let clowdWidth = 354;
+  let viewport = window.innerWidth;
+  let wasOpen = false;
+  let wasCompact = false;
+  $: arrangePanels(clowd, shellState.sidebarVisible, viewport < 1000);
+
+  function arrangePanels(open: boolean, sidebar: boolean, compact: boolean) {
+    if (compact && open && sidebar) {
+      if (!wasOpen || !wasCompact) shellState.sidebarVisible = false;
+      else clowd = false;
+    }
+    wasOpen = clowd;
+    wasCompact = compact;
+  }
+  let companion: Promise<typeof import('./components/Clowd.svelte')> | undefined;
+  $: if (clowd && !companion) companion = import('./components/Clowd.svelte');
+  $: if (shellState.panelVisible) panelMounted = true;
 
   // Drive splash screen visibility from the startup state machine
   $: updateSplashVisibility($startupPhase);
@@ -71,9 +99,16 @@
   }
 
   onMount(() => {
+    startupController.markMounted();
     startupController.markShellReady();
     startupController.initializeSession();
+    const debugEvents = listenForDebugEvents().catch(error => console.warn('Debug events unavailable', error));
+    const recovery = startRecovery().catch((error) => {
+      toastStore.show({ type: 'error', message: `Session recovery unavailable: ${error}` });
+    });
     appShellController.initialize();
+    const openClowd = () => { clowd = true; };
+    window.addEventListener(WindowEventName.openClowd, openClowd);
 
     const handleWindowError = (event: ErrorEvent) => {
       setAppError(event.error ?? new Error(event.message));
@@ -87,17 +122,24 @@
     window.addEventListener('unhandledrejection', handleUnhandledRejection);
 
     return () => {
+      void debugEvents.then(stop => stop?.());
+      window.removeEventListener(WindowEventName.openClowd, openClowd);
+      void recovery.then((stop) => stop?.());
       window.removeEventListener('error', handleWindowError);
       window.removeEventListener('unhandledrejection', handleUnhandledRejection);
     };
   });
 
   onDestroy(() => {
+    cleanupSession();
+    keybindingManager.destroy();
     appShellController.destroy();
   });
 </script>
 
+<svelte:window bind:innerWidth={viewport} />
 <main class="app theme-{theme}">
+  <WorkbenchBar sidebar={shellState.sidebarVisible} panel={shellState.panelVisible} bind:clowd />
   <div class="layout">
     <ActivityBar bind:sidebarVisible={shellState.sidebarVisible} />
 
@@ -113,21 +155,38 @@
     {/if}
 
     <div class="main-content">
-      <div class="editor-container" data-command-focus="editor">
+      <div class="editor-container" class:concealed={shellState.panelVisible && panelMaximized} data-command-focus="editor">
         <EditorArea />
       </div>
 
-      {#if shellState.panelVisible}
+      {#if shellState.panelVisible && !panelMaximized}
         <ResizeHandle direction="vertical" on:resize={handlePanelResize} />
+      {/if}
+      {#if panelMounted}
         <div
           class="panel-container"
+          class:concealed={!shellState.panelVisible}
           data-command-focus="panel"
-          style="height: {shellState.panelHeight}px;"
+          style:height={panelMaximized ? '100%' : `${shellState.panelHeight}px`}
         >
-          <PanelArea />
+          <PanelArea visible={shellState.panelVisible} bind:maximized={panelMaximized} />
         </div>
       {/if}
     </div>
+    {#if companion}
+      {#if clowd}
+        <ResizeHandle direction="horizontal" on:resize={event => clowdWidth = Math.max(290, Math.min(660, clowdWidth - event.detail.delta))} />
+      {/if}
+      <div class="companion" hidden={!clowd} style:width={`${clowdWidth}px`}>
+        {#await companion}
+          <p>Opening Clowd…</p>
+        {:then module}
+          <svelte:component this={module.default} visible={clowd} onClose={() => clowd = false} />
+        {:catch}
+          <p>Unable to load Clowd. Reload DSCode to try again.</p>
+        {/await}
+      </div>
+    {/if}
   </div>
 
   <StatusBar />
@@ -172,12 +231,6 @@
     />
 
     <svelte:component
-      this={shellState.SymbolSearch}
-      visible={shellState.symbolSearchVisible}
-      onClose={() => appShellController.setOverlayVisibility('symbolSearchVisible', false)}
-    />
-
-    <svelte:component
       this={shellState.ExtensionGallery}
       visible={shellState.galleryVisible}
       onClose={() => appShellController.setOverlayVisibility('galleryVisible', false)}
@@ -194,6 +247,16 @@
 </main>
 
 <style>
+  .main-content > .concealed { display: none; }
+  .companion {
+    max-width: min(48vw, 660px);
+    flex-shrink: 0;
+    background: var(--color-bg-secondary);
+    border-left: 1px solid var(--color-border);
+  }
+  .companion > p { padding:16px; }
+  .layout:has(.companion:not([hidden])) .sidebar-container { max-width: 25vw; }
+  .layout:has(.sidebar-container) .companion { max-width: min(36vw, 660px); }
   .app {
     display: flex;
     flex-direction: column;

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
-  import { editorStore } from '../stores/editor';
+  import { openDocument } from '../lib/open-document';
   import { workspaceStore } from '../stores/workspace';
   import { focusTrap } from '../lib/focus-trap';
 
@@ -20,45 +20,44 @@
   let inputElement: HTMLInputElement;
   let searchTimeout: ReturnType<typeof setTimeout> | null = null;
   let isSearching = false;
+  let requestId = 0;
 
   $: rootPath = $workspaceStore.rootPath;
 
-  async function searchFiles(query: string) {
-    if (!rootPath || query.trim() === '') {
-      filteredFiles = [];
-      return;
-    }
-
-    isSearching = true;
+  async function searchFiles(query: string, rootPath: string, id: number) {
     try {
       const results = await invoke<FileSearchResult[]>('search_files', {
         query,
         rootPath,
         maxResults: 50,
       });
+      if (id !== requestId) return;
       filteredFiles = results.filter((r: FileSearchResult) => r.node_type === 'file');
       selectedIndex = 0;
     } catch (error) {
+      if (id !== requestId) return;
       console.error('Failed to search files:', error);
       filteredFiles = [];
     } finally {
-      isSearching = false;
+      if (id === requestId) isSearching = false;
     }
   }
 
-  $: {
-    if (searchTimeout) {
-      clearTimeout(searchTimeout);
-    }
-    if (visible && searchQuery.trim() !== '') {
-      searchTimeout = setTimeout(() => searchFiles(searchQuery), 150);
-    } else {
-      filteredFiles = [];
+  function scheduleSearch(visible: boolean, query: string, root: string | null) {
+    const id = ++requestId;
+    if (searchTimeout) clearTimeout(searchTimeout);
+    filteredFiles = [];
+    selectedIndex = 0;
+    isSearching = Boolean(visible && root && query);
+    if (isSearching && root) {
+      searchTimeout = setTimeout(() => searchFiles(query, root, id), 80);
     }
   }
+
+  $: scheduleSearch(visible, searchQuery.trim(), rootPath);
 
   function handleKeydown(e: KeyboardEvent) {
-    if (!visible) return;
+    if (!visible || !filteredFiles.length) return;
 
     switch (e.key) {
       case 'ArrowDown':
@@ -86,19 +85,7 @@
 
   async function openFile(file: FileSearchResult) {
     try {
-      if ($editorStore.openFiles.has(file.path)) {
-        const tab = $editorStore.tabs.find((t) => t.path === file.path);
-        if (tab) {
-          editorStore.switchTab(tab.id);
-          onClose();
-          return;
-        }
-      }
-
-      const content = await invoke<string>('read_file', { path: file.path });
-      const language = await invoke<string>('get_file_language', { path: file.path });
-
-      editorStore.openFile(file.path, content, language);
+      if (!(await openDocument(file.path))) return;
       workspaceStore.selectFile(file.path);
       onClose();
     } catch (error) {
@@ -108,7 +95,7 @@
 
   function getRelativePath(filePath: string): string {
     if (!rootPath) return filePath;
-    return filePath.replace(rootPath + '/', '');
+    return filePath.replace(/\\/g, '/').replace(rootPath.replace(/\\/g, '/').replace(/\/?$/, '/'), '');
   }
 
   function getFileIcon(fileName: string): string {
@@ -128,7 +115,7 @@
     searchQuery = '';
     filteredFiles = [];
     selectedIndex = 0;
-    setTimeout(() => inputElement.focus(), 0);
+    inputElement.focus();
   }
 
   onMount(() => {
@@ -136,6 +123,7 @@
   });
 
   onDestroy(() => {
+    requestId++;
     window.removeEventListener('keydown', handleKeydown);
     if (searchTimeout) {
       clearTimeout(searchTimeout);

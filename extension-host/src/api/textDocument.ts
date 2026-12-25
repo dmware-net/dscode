@@ -5,6 +5,8 @@
  */
 
 import { ExtensionHostBridge } from '../bridge';
+import { Uri } from './uri';
+import { fileURLToPath } from 'url';
 
 export class Position {
   constructor(
@@ -109,11 +111,11 @@ export class Range {
     this.end = end;
   }
 
-  isEmpty(): boolean {
+  get isEmpty(): boolean {
     return this.start.isEqual(this.end);
   }
 
-  isSingleLine(): boolean {
+  get isSingleLine(): boolean {
     return this.start.line === this.end.line;
   }
 
@@ -170,6 +172,7 @@ export interface TextLine {
 
 export class TextDocument {
   private bridge: ExtensionHostBridge;
+  private offsets?: number[];
 
   constructor(
     bridge: ExtensionHostBridge,
@@ -178,15 +181,31 @@ export class TextDocument {
     public readonly languageId: string,
     public version: number,
     private _text: string,
-    public readonly isDirty: boolean = false,
-    public readonly isClosed: boolean = false,
+    public isDirty: boolean = false,
+    public isClosed: boolean = false,
     public readonly eol: number = 1 // 1 = LF, 2 = CRLF
   ) {
     this.bridge = bridge;
   }
 
   get lineCount(): number {
-    return this._text.split('\n').length;
+    return this.lineStarts.length;
+  }
+
+  private get lineStarts(): number[] {
+    if (!this.offsets) {
+      this.offsets = [0];
+      for (let i = this._text.indexOf('\n'); i !== -1; i = this._text.indexOf('\n', i + 1)) {
+        this.offsets.push(i + 1);
+      }
+    }
+    return this.offsets;
+  }
+
+  private lineEnd(line: number) {
+    const next = this.lineStarts[line + 1];
+    if (next === undefined) return this._text.length;
+    return this._text[next - 2] === '\r' ? next - 2 : next - 1;
   }
 
   lineAt(lineOrPosition: number | Position): TextLine {
@@ -194,12 +213,11 @@ export class TextDocument {
       ? lineOrPosition
       : lineOrPosition.line;
 
-    const lines = this._text.split('\n');
-    if (lineNumber < 0 || lineNumber >= lines.length) {
+    if (lineNumber < 0 || lineNumber >= this.lineCount) {
       throw new Error(`Line number ${lineNumber} is out of range`);
     }
 
-    const text = lines[lineNumber];
+    const text = this._text.slice(this.lineStarts[lineNumber], this.lineEnd(lineNumber));
     const trimmedText = text.trimStart();
     const firstNonWhitespaceCharacterIndex = text.length - trimmedText.length;
     const isEmptyOrWhitespace = trimmedText.length === 0;
@@ -213,7 +231,7 @@ export class TextDocument {
       ),
       rangeIncludingLineBreak: new Range(
         new Position(lineNumber, 0),
-        new Position(lineNumber + 1, 0)
+        lineNumber + 1 < this.lineCount ? new Position(lineNumber + 1, 0) : new Position(lineNumber, text.length)
       ),
       firstNonWhitespaceCharacterIndex,
       isEmptyOrWhitespace
@@ -221,34 +239,19 @@ export class TextDocument {
   }
 
   offsetAt(position: Position): number {
-    const lines = this._text.split('\n');
-    let offset = 0;
-
-    for (let i = 0; i < position.line && i < lines.length; i++) {
-      offset += lines[i].length + 1; // +1 for newline
-    }
-
-    offset += Math.min(position.character, lines[position.line]?.length || 0);
-    return offset;
+    const valid = this.validatePosition(position);
+    return this.lineStarts[valid.line] + valid.character;
   }
 
   positionAt(offset: number): Position {
-    const lines = this._text.split('\n');
-    let currentOffset = 0;
-
-    for (let line = 0; line < lines.length; line++) {
-      const lineLength = lines[line].length + 1; // +1 for newline
-
-      if (currentOffset + lineLength > offset) {
-        return new Position(line, offset - currentOffset);
-      }
-
-      currentOffset += lineLength;
+    let low = 0;
+    let high = this.lineCount;
+    while (low + 1 < high) {
+      const mid = (low + high) >>> 1;
+      if (this.lineStarts[mid] <= offset) low = mid;
+      else high = mid;
     }
-
-    // If offset is beyond the document, return the end position
-    const lastLine = lines.length - 1;
-    return new Position(lastLine, lines[lastLine]?.length || 0);
+    return this.validatePosition(new Position(low, offset - this.lineStarts[low]));
   }
 
   getText(range?: Range): string {
@@ -266,10 +269,11 @@ export class TextDocument {
     const text = line.text;
 
     // Default word regex if not provided
-    const wordRegex = regex || /\w+/g;
+    const wordRegex = regex ? new RegExp(regex.source, regex.global ? regex.flags : regex.flags + 'g') : /\w+/g;
     let match: RegExpExecArray | null;
 
     while ((match = wordRegex.exec(text)) !== null) {
+      if (!match[0].length) return undefined;
       const startChar = match.index;
       const endChar = match.index + match[0].length;
 
@@ -285,37 +289,27 @@ export class TextDocument {
   }
 
   validateRange(range: Range): Range {
-    const lines = this._text.split('\n');
-
-    const startLine = Math.max(0, Math.min(range.start.line, lines.length - 1));
-    const endLine = Math.max(0, Math.min(range.end.line, lines.length - 1));
-
-    const startChar = Math.max(0, Math.min(range.start.character, lines[startLine]?.length || 0));
-    const endChar = Math.max(0, Math.min(range.end.character, lines[endLine]?.length || 0));
-
-    return new Range(
-      new Position(startLine, startChar),
-      new Position(endLine, endChar)
-    );
+    return new Range(this.validatePosition(range.start), this.validatePosition(range.end));
   }
 
   validatePosition(position: Position): Position {
-    const lines = this._text.split('\n');
-    const line = Math.max(0, Math.min(position.line, lines.length - 1));
-    const character = Math.max(0, Math.min(position.character, lines[line]?.length || 0));
+    if (position.line < 0) return new Position(0, 0);
+    const line = Math.min(position.line, this.lineCount - 1);
+    const length = this.lineEnd(line) - this.lineStarts[line];
+    const character = position.line > line ? length : Math.max(0, Math.min(position.character, length));
 
     return new Position(line, character);
   }
 
   async save(): Promise<boolean> {
+    if (this.isClosed) return false;
+    const version = this.version;
     try {
-      const result = await this.bridge.request('saveDocument', {
+      await this.bridge.request('saveDocument', {
         uri: this.uri.fsPath,
         content: this.getText(),
-      }) as { version?: number } | null;
-      if (result?.version) {
-        this.version = result.version;
-      }
+      });
+      if (this.version === version) this.isDirty = false;
       return true;
     } catch (error) {
       console.error('[TextDocument] Save failed:', error);
@@ -324,6 +318,7 @@ export class TextDocument {
   }
 
   updateContent(text: string, version?: number): void {
+    this.offsets = undefined;
     this._text = text;
     if (typeof version === 'number') {
       this.version = version;
@@ -341,13 +336,29 @@ export class TextDocumentAPI {
 
   constructor(private bridge: ExtensionHostBridge) {}
 
+  private key(uri: string) {
+    const path = uri.startsWith('file://') ? fileURLToPath(uri) : uri;
+    return process.platform === 'win32' ? path.replace(/\\/g, '/').toLowerCase() : path;
+  }
+
+  register(path: string, text: string, language: string, version: number, dirty: boolean) {
+    const previous = this.getDocument(path);
+    if (previous) {
+      previous.updateContent(text, version);
+      previous.isDirty = dirty;
+      return previous;
+    }
+    const doc = new TextDocument(this.bridge, Uri.file(path), path, language, version, text, dirty, false, text.includes('\r\n') ? 2 : 1);
+    this.documents.set(this.key(path), doc);
+    return doc;
+  }
+
   async openTextDocument(uriOrPath: string | { path: string }): Promise<TextDocument> {
     const path = typeof uriOrPath === 'string' ? uriOrPath : uriOrPath.path;
 
     // Check if already open
-    if (this.documents.has(path)) {
-      return this.documents.get(path)!;
-    }
+    const existing = this.getDocument(path);
+    if (existing) return existing;
 
     // Request document from main process
     const docData = await this.bridge.request('openTextDocument', { path }) as {
@@ -359,30 +370,11 @@ export class TextDocumentAPI {
       eol?: number;
     };
 
-    const uri = {
-      path: docData.uri || path,
-      fsPath: path,
-      scheme: 'file'
-    };
-
-    const document = new TextDocument(
-      this.bridge,
-      uri,
-      path,
-      docData.languageId || 'plaintext',
-      docData.version || 1,
-      docData.text || '',
-      docData.isDirty || false,
-      false,
-      docData.eol || 1
-    );
-
-    this.documents.set(path, document);
-    return document;
+    return this.getDocument(path) ?? this.register(path, docData.text ?? '', docData.languageId ?? 'plaintext', docData.version ?? 1, !!docData.isDirty);
   }
 
   getDocument(uri: string): TextDocument | undefined {
-    return this.documents.get(uri);
+    return this.documents.get(this.key(uri));
   }
 
   getAllDocuments(): TextDocument[] {
@@ -390,6 +382,8 @@ export class TextDocumentAPI {
   }
 
   closeDocument(uri: string): void {
-    this.documents.delete(uri);
+    const document = this.getDocument(uri);
+    if (document) document.isClosed = true;
+    this.documents.delete(this.key(uri));
   }
 }

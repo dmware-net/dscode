@@ -134,7 +134,7 @@ impl KeybindingRegistry {
             },
             Keybinding {
                 command: "file.saveAll".to_string(),
-                key: format!("{}+K {}+S", modifier, modifier),
+                key: format!("{}+K S", modifier),
                 when: Some("activeEditor".to_string()),
                 platform: None,
                 owner: "__builtin__".to_string(),
@@ -242,6 +242,14 @@ impl KeybindingRegistry {
             Keybinding {
                 command: "workbench.action.openSettings".to_string(),
                 key: format!("{}+,", modifier),
+                when: None,
+                platform: None,
+                owner: "__builtin__".to_string(),
+                args: None,
+            },
+            Keybinding {
+                command: "dscode.clowd".to_string(),
+                key: format!("{}+Shift+I", modifier),
                 when: None,
                 platform: None,
                 owner: "__builtin__".to_string(),

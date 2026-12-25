@@ -214,19 +214,6 @@ struct RangePayload {
     end: PositionPayload,
 }
 
-impl RangePayload {
-    fn from_position(pos: PositionPayload) -> Self {
-        Self { start: pos.clone(), end: pos }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct TextEditPayload {
-    range: RangePayload,
-    #[serde(rename = "newText")]
-    new_text: String,
-}
-
 #[derive(Debug, Clone)]
 struct StatusMessageEntry {
     text: String,
@@ -406,6 +393,7 @@ pub enum SessionEvent {
 
     /// Execute command request from extension host
     ExecuteCommandRequest { id: String, command: String, args: Vec<Value> },
+    EditorEditRequest { id: String, payload: Value },
 
     /// Language feature provider registered
     ProviderRegistered {
@@ -571,25 +559,18 @@ impl SessionManager {
 
     /// Initialize the session - start Extension Host and load extensions
     pub async fn initialize(&self) -> Result<(), String> {
-        if self.initialized.get().is_some() {
-            info!("Already initialized, skipping");
-            return Ok(());
-        }
+        self.initialized.get_or_try_init(|| self.initialize_once()).await.map(|_| ())
+    }
 
-        // Skip if already initializing or beyond
-        let current = *self.lifecycle.read().await;
-        if current == SessionLifecycle::Initializing {
-            info!("Already initializing, waiting...");
-            return Ok(());
-        }
-        if current == SessionLifecycle::Ready {
-            info!("Already ready, skipping initialization");
-            return Ok(());
-        }
-
+    async fn initialize_once(&self) -> Result<(), String> {
         self.transition_lifecycle(SessionLifecycle::Initializing).await?;
 
         info!("Initializing session...");
+
+        if let Err(e) = self.scan_extensions().await {
+            let _ = self.transition_lifecycle(SessionLifecycle::Error).await;
+            return Err(e);
+        }
 
         info!("Starting Extension Host...");
         if let Err(e) = self.start_extension_host().await {
@@ -609,18 +590,7 @@ impl SessionManager {
             }
         }
 
-        if let Err(e) = self.scan_extensions().await {
-            let _ = self.transition_lifecycle(SessionLifecycle::Error).await;
-            return Err(e);
-        }
-
-        if let Err(e) = self.load_auto_start_extensions().await {
-            let _ = self.transition_lifecycle(SessionLifecycle::Error).await;
-            return Err(e);
-        }
-
         self.transition_lifecycle(SessionLifecycle::Ready).await?;
-        let _ = self.initialized.set(());
 
         let state = self.get_state().await;
         self.emit_event(SessionEvent::StateChanged { state });
@@ -931,6 +901,9 @@ impl SessionManager {
         let mut watcher =
             notify::recommended_watcher(move |res: Result<Event, notify::Error>| match res {
                 Ok(event) => {
+                    if matches!(event.kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))) {
+                        crate::commands::invalidate_file_index();
+                    }
                     let event_type = match event.kind {
                         EventKind::Create(
                             CreateKind::Any | CreateKind::File | CreateKind::Folder,

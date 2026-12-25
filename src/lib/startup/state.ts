@@ -51,9 +51,6 @@
  *   is single-threaded via Svelte's reactive model.
  *
  * Splash Visibility:
- *   The splash screen is visible during: Idle, Booting, Mounted, ShellReady,
- *   SessionConnecting, SessionInitializing.
- *   The splash is hidden during: SessionReady, ExtensionsLoading, Ready, Error.
  *
  * Interruption Table:
  * ┌─────────────────────┬─────────────────────────────────────────────────────┐
@@ -109,21 +106,8 @@ export function canTransitionTo(from: StartupPhase, to: StartupPhase): boolean {
   return STARTUP_TRANSITIONS[from].includes(to);
 }
 
-/**
- * Returns true if the splash screen should be visible in this phase.
- * The splash is shown while the app framework or core services are
- * still initializing. It is hidden as soon as the backend session
- * is ready, even if extensions are still loading in the background.
- */
 export function isSplashVisible(phase: StartupPhase): boolean {
-  return (
-    phase === 'Idle' ||
-    phase === 'Booting' ||
-    phase === 'Mounted' ||
-    phase === 'ShellReady' ||
-    phase === 'SessionConnecting' ||
-    phase === 'SessionInitializing'
-  );
+  return phase === 'Idle' || phase === 'Booting' || phase === 'Mounted';
 }
 
 /**

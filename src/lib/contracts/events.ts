@@ -15,6 +15,7 @@ export const WindowEventName = {
   toggleResourceMetrics: 'toggleResourceMetrics',
   openExtensions: 'openExtensions',
   openSettings: 'openSettings',
+  openClowd: 'openClowd',
   refreshWorkspace: 'refreshWorkspace',
   extensionTreeReveal: 'extensionTreeReveal',
   editorDecorations: 'editor-decorations',

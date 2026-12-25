@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onDestroy } from 'svelte';
+  import { invoke } from '@tauri-apps/api/core';
   import { settingsStore, type Settings } from '../lib/settings-store';
   import { showConfirmPrompt } from '../stores/windowPrompt';
   import { focusTrap } from '../lib/focus-trap';
@@ -8,16 +9,43 @@
   export let onClose: () => void;
 
   let settings: Settings;
-  let activeTab: 'editor' | 'theme' | 'terminal' | 'git' = 'editor';
+  let activeTab: typeof tabKeys[number] = 'editor';
   let settingsUnsubscribe: (() => void) | null = null;
   let modalContainer: HTMLDivElement;
 
-  const tabKeys: Array<'editor' | 'theme' | 'terminal' | 'git'> = ['editor', 'theme', 'terminal', 'git'];
+  const tabKeys = ['editor', 'theme', 'terminal', 'git', 'updates'] as const;
+  const windows = navigator.userAgent.includes('Windows');
+  let checking = false;
+  let updateMessage = '';
+  type UpdateStatus = {latest: string; newer: boolean; setup: boolean; msi: boolean};
+  let update: UpdateStatus | undefined;
 
-  onMount(() => {
-    settingsUnsubscribe = settingsStore.subscribe((s) => {
-      settings = JSON.parse(JSON.stringify(s));
-    });
+  async function checkUpdate() {
+    checking = true;
+    update = undefined;
+    updateMessage = 'Checking GitHub for stable releases…';
+    try {
+      update = await invoke<UpdateStatus>('check_app_update');
+      updateMessage = update.newer
+        ? `DSCode ${update.latest} is available.`
+        : `No newer stable release. Latest published version: ${update.latest}.`;
+    } catch {
+      updateMessage = 'Could not check GitHub. Try again later or open the releases page.';
+    } finally {
+      checking = false;
+    }
+  }
+
+  async function openReleases() {
+    try {
+      await invoke('open_app_releases');
+    } catch {
+      updateMessage = 'Visit https://github.com/dmware-net/dscode/releases/latest in your browser.';
+    }
+  }
+
+  settingsUnsubscribe = settingsStore.subscribe((s) => {
+    settings = JSON.parse(JSON.stringify(s));
   });
 
   onDestroy(() => {
@@ -138,6 +166,9 @@
           >
             Git
           </button>
+          <button class="tab-btn" class:active={activeTab === 'updates'} role="tab"
+            aria-selected={activeTab === 'updates'} tabindex={activeTab === 'updates' ? 0 : -1}
+            on:click={() => (activeTab = 'updates')}>Updates</button>
         </div>
 
         <div class="settings-panel" role="tabpanel" aria-label="{activeTab} settings">
@@ -200,6 +231,20 @@
                 <span>Show Minimap</span>
               </label>
             </div>
+            <div class="setting-group">
+              <label class="checkbox-label">
+                <input type="checkbox" bind:checked={settings.editor.autoSave} />
+                <span>Auto Save after a delay</span>
+              </label>
+            </div>
+            {#if settings.editor.autoSave}
+              <div class="setting-group">
+                <label>
+                  <span>Auto Save delay (ms)</span>
+                  <input type="number" min="100" step="100" bind:value={settings.editor.autoSaveDelay} />
+                </label>
+              </div>
+            {/if}
           {:else if activeTab === 'theme'}
             <h3>Theme Settings</h3>
 
@@ -245,6 +290,22 @@
                 <span>Confirm before Sync</span>
               </label>
             </div>
+          {:else if activeTab === 'updates'}
+            <h3>DSCode updates</h3>
+            {#await invoke('get_app_version') then version}
+              <p>Installed version: {version}</p>
+            {:catch}
+              <p>Installed version unavailable.</p>
+            {/await}
+            <button class="save-btn" disabled={checking} on:click={checkUpdate}>Check for updates</button>
+            <button class="cancel-btn" on:click={openReleases}>Open GitHub releases</button>
+            <p role="status">{updateMessage}</p>
+            {#if windows}
+              {#if update?.newer}
+                <p>Windows x64 packages: {[update.setup && 'Setup EXE', update.msi && 'MSI'].filter(Boolean).join(', ') || 'Pending publication'}</p>
+              {/if}
+              <p>Save your work and choose Quit from the DSCode tray menu. Run the same installer type you used originally: Setup EXE for your account or MSI for all users. Keep the existing installation folder.</p>
+            {/if}
           {/if}
         </div>
       </div>

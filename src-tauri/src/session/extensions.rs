@@ -1,6 +1,8 @@
 use super::contributions::ExtensionContributes;
 use super::{ExtensionInfo, SessionEvent, SessionManager, SessionState};
 use crate::marketplace;
+use crate::commands::{CommandInfo, CommandRegistry};
+use tauri::Manager;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use semver::Version;
@@ -19,6 +21,7 @@ use zip::ZipArchive;
 struct ExtensionManifest {
     name: String,
     display_name: Option<String>,
+    icon: Option<String>,
     version: String,
     publisher: String,
     description: Option<String>,
@@ -36,6 +39,10 @@ struct ExtensionManifest {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct InstalledExtension {
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
     pub id: String,
     pub name: String,
     pub version: String,
@@ -62,12 +69,32 @@ impl SessionManager {
     pub(super) async fn scan_extensions(&self) -> Result<(), String> {
         info!("Scanning extensions directory...");
 
-        if !self.app_dirs.extensions_dir.exists() {
-            std::fs::create_dir_all(&self.app_dirs.extensions_dir)
-                .map_err(|e| format!("Failed to create extensions directory: {}", e))?;
+        let root = self.app_dirs.extensions_dir.clone();
+        let mut extensions = tokio::task::spawn_blocking(move || Self::scan_manifests(&root))
+            .await.map_err(|e| e.to_string())??;
+
+        {
+            let mut state = self.state.write().await;
+            for ext in &mut extensions {
+                ext.active = state.active_extensions.iter().any(|active| active.id == ext.id);
+            }
+            state.installed_extensions = extensions.clone();
         }
 
-        let entries = std::fs::read_dir(&self.app_dirs.extensions_dir)
+        self.register_manifest_commands(&extensions)?;
+        self.rebuild_command_index(&extensions).await;
+        self.publish_command_list().await;
+
+        info!("Found {} installed extensions", extensions.len());
+
+        self.emit_event(SessionEvent::ExtensionsChanged { extensions });
+
+        Ok(())
+    }
+
+    fn scan_manifests(root: &Path) -> Result<Vec<ExtensionInfo>, String> {
+        fs::create_dir_all(root).map_err(|e| format!("Failed to create extensions directory: {e}"))?;
+        let entries = std::fs::read_dir(root)
             .map_err(|e| format!("Failed to read extensions directory: {}", e))?;
 
         let mut extensions = Vec::new();
@@ -77,24 +104,36 @@ impl SessionManager {
             let path = entry.path();
 
             if path.is_dir() {
-                match self.read_extension_manifest(&path) {
+                match Self::read_extension_manifest(&path) {
                     Ok(info) => extensions.push(info),
                     Err(e) => warn!("Failed to read extension manifest at {:?}: {}", path, e),
                 }
             }
         }
 
-        {
-            let mut state = self.state.write().await;
-            state.installed_extensions = extensions.clone();
+        Ok(extensions)
+    }
+
+    fn register_manifest_commands(&self, extensions: &[ExtensionInfo]) -> Result<(), String> {
+        if let Some(registry) = self.app_handle.try_state::<CommandRegistry>() {
+            for ext in extensions {
+                for id in &ext.commands {
+                    if registry.get_command(id).is_some_and(|cmd| cmd.owner != ext.id) {
+                        continue;
+                    }
+                    let command = ext.contributes.as_ref()
+                        .and_then(|c| c.commands.iter().find(|cmd| cmd.command == *id));
+                    registry.register_command(CommandInfo {
+                        id: id.clone(),
+                        owner: ext.id.clone(),
+                        label: command.map(|cmd| cmd.title.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| id.clone()),
+                        category: command.and_then(|cmd| cmd.category.clone()).filter(|s| !s.is_empty()),
+                        when: ext.contributes.as_ref().and_then(|c| c.palette_when(id)),
+                        keybinding: None,
+                    })?;
+                }
+            }
         }
-
-        self.rebuild_command_index(&extensions).await;
-        self.publish_command_list().await;
-
-        info!("Found {} installed extensions", extensions.len());
-
-        self.emit_event(SessionEvent::ExtensionsChanged { extensions });
 
         Ok(())
     }
@@ -208,14 +247,8 @@ impl SessionManager {
         Ok(())
     }
 
-    fn read_extension_manifest(&self, extension_path: &Path) -> Result<ExtensionInfo, String> {
-        let manifest_path = extension_path.join("package.json");
-
-        let content = std::fs::read_to_string(&manifest_path)
-            .map_err(|e| format!("Failed to read manifest: {}", e))?;
-
-        let manifest: serde_json::Value = serde_json::from_str(&content)
-            .map_err(|e| format!("Failed to parse manifest: {}", e))?;
+    fn read_extension_manifest(extension_path: &Path) -> Result<ExtensionInfo, String> {
+        let manifest = localized_manifest(extension_path)?;
 
         let name = manifest
             .get("name")
@@ -265,7 +298,7 @@ impl SessionManager {
         dependencies.sort();
         dependencies.dedup();
 
-        let activation_events = manifest
+        let mut activation_events = manifest
             .get("activationEvents")
             .and_then(|v| v.as_array())
             .map(|arr| {
@@ -287,6 +320,15 @@ impl SessionManager {
                     .collect::<Vec<String>>()
             })
             .unwrap_or_default();
+
+        if let Some(languages) = manifest["contributes"]["languages"].as_array() {
+            for id in languages.iter().filter_map(|language| language["id"].as_str()) {
+                activation_events.push(format!("onLanguage:{id}"));
+            }
+        }
+        activation_events.extend(commands.iter().map(|command| format!("onCommand:{command}")));
+        activation_events.sort();
+        activation_events.dedup();
 
         let repository = manifest.get("repository").and_then(|value| {
             if let Some(url) = value.as_str() {
@@ -318,21 +360,6 @@ impl SessionManager {
         })
     }
 
-    pub(super) async fn load_auto_start_extensions(&self) -> Result<(), String> {
-        let state = self.state.read().await;
-        let extensions: Vec<_> =
-            state.installed_extensions.iter().filter(|ext| ext.enabled).cloned().collect();
-        drop(state);
-
-        for ext_info in extensions {
-            if let Err(e) = self.load_extension_internal(&ext_info.id).await {
-                warn!("Failed to load extension {}: {}", ext_info.id, e);
-            }
-        }
-
-        Ok(())
-    }
-
     /// Loads (activates) an extension by sending an IPC request to the extension host.
     ///
     /// STATE CONSISTENCY across layers:
@@ -355,7 +382,7 @@ impl SessionManager {
     ///     5. Frontend: never notified -- shows extension as inactive
     ///     INCONSISTENCY: Extension host thinks it's active, backend/frontend think inactive.
     ///     Recovery: On next extension host restart, all extensions re-register,
-    ///     and the scan_extensions() + load_auto_start_extensions() flow re-syncs.
+    ///     and the extension host replays startup activation events.
     ///
     ///   Failure path (mark_extension_active fails -- shouldn't happen but theoretically):
     ///     1. IPC succeeds -- extension host has activated
@@ -373,16 +400,13 @@ impl SessionManager {
     }
 
     async fn load_extension_internal(&self, extension_id: &str) -> Result<(), String> {
-        let extension_path = self.app_dirs.extensions_dir.join(extension_id);
-
-        if !extension_path.exists() {
-            return Err(format!("Extension directory not found: {:?}", extension_path));
-        }
-
         info!("Loading extension: {}", extension_id);
 
         let payload = json!({ "extensionId": extension_id });
-        self.ipc_manager.request("main", "activate-extension", payload).await?;
+        let result = self.ipc_manager.request("main", "activate-extension", payload).await?;
+        if result["success"] != true {
+            return Err(result["error"].as_str().unwrap_or("Extension activation failed").to_string());
+        }
 
         Ok(())
     }
@@ -490,6 +514,9 @@ impl SessionManager {
         drop(state);
 
         self.remove_extension_commands(extension_id).await;
+        if let Some(registry) = self.app_handle.try_state::<CommandRegistry>() {
+            registry.clear_commands_by_owner(extension_id);
+        }
         self.publish_command_list().await;
         self.remove_extension_status_bar_items(extension_id).await;
 
@@ -499,10 +526,13 @@ impl SessionManager {
         Ok(())
     }
 
-    async fn mark_extension_active(&self, extension_id: &str, active: bool) {
+    pub(super) async fn mark_extension_active(&self, extension_id: &str, active: bool) {
         let mut state = self.state.write().await;
 
         if let Some(ext) = state.installed_extensions.iter_mut().find(|e| e.id == extension_id) {
+            if ext.active == active {
+                return;
+            }
             ext.active = active;
         }
 
@@ -719,7 +749,7 @@ impl SessionManager {
         &self, command: String, args: Vec<serde_json::Value>,
     ) -> Result<serde_json::Value, String> {
         self.ensure_command_ready(&command).await?;
-        self.ipc_manager
+        let response = self.ipc_manager
             .request(
                 "main",
                 "executeCommand",
@@ -728,7 +758,11 @@ impl SessionManager {
                     "args": args,
                 }),
             )
-            .await
+            .await?;
+        if response["success"] == false {
+            return Err(response["error"].as_str().unwrap_or("Extension command failed").to_string());
+        }
+        Ok(response.get("result").cloned().unwrap_or(serde_json::Value::Null))
     }
 
     pub async fn notify_extension_tree_event(
@@ -766,11 +800,12 @@ impl SessionManager {
     }
 
     async fn reload_extensions_after_install(&self) -> Result<(), String> {
+        self.scan_and_emit_extensions().await?;
         if let Err(err) = self.ipc_manager.request("main", "reload-extensions", json!({})).await {
             error!("[Extensions] Failed to request extension host reload: {}", err);
         }
 
-        self.scan_and_emit_extensions().await
+        Ok(())
     }
 
     fn scan_extension_dir(extension_path: &Path) -> Result<InstalledExtension, String> {
@@ -785,6 +820,8 @@ impl SessionManager {
         dependencies.dedup();
 
         Ok(InstalledExtension {
+            icon_url: manifest.icon.as_deref().and_then(|icon| installed_icon(extension_path, icon)),
+            display_name: manifest.display_name,
             id: format!("{}.{}", manifest.publisher, manifest.name),
             name: manifest.name,
             version: manifest.version,
@@ -797,6 +834,42 @@ impl SessionManager {
             repository: manifest.repository.as_ref().and_then(extract_repository_url),
         })
     }
+}
+
+fn installed_icon(root: &Path, icon: &str) -> Option<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use dscode_extension_host::PathValidator;
+
+    let mut validator = PathValidator::new();
+    validator.set_extensions_dir(root.canonicalize().ok()?);
+    let path = validator.validate_file_path(root.join(icon).to_str()?).ok()?;
+    let mime = match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    };
+    let mut bytes = Vec::new();
+    fs::File::open(path).ok()?.take(524289).read_to_end(&mut bytes).ok()?;
+    if bytes.is_empty() || bytes.len() > 524288 {
+        return None;
+    }
+    Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
+#[test]
+fn installed_icons_are_bounded_and_local_to_the_extension() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("package");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("icon.png"), b"png").unwrap();
+    fs::write(root.path().join("other.png"), b"png").unwrap();
+    assert_eq!(installed_icon(&folder, "icon.png").as_deref(), Some("data:image/png;base64,cG5n"));
+    assert!(installed_icon(&folder, "../other.png").is_none());
+    fs::write(folder.join("icon.png"), vec![0; 524289]).unwrap();
+    assert!(installed_icon(&folder, "icon.png").is_none());
 }
 
 fn remove_dir_if_exists(path: &Path) -> Result<(), std::io::Error> {
@@ -983,10 +1056,10 @@ fn install_vsix(vsix_path: String, extensions_root: PathBuf) -> Result<Installed
 
     let new_version = Version::parse(&manifest.version).unwrap_or_else(|_| Version::new(0, 0, 0));
     let extension_id = format!("{}.{}", manifest.publisher, manifest.name);
-    let install_path = extensions_root.join(&extension_id);
+    let destination = extensions_root.join(&extension_id);
 
-    if install_path.exists() {
-        if let Some(existing_version) = read_existing_extension_version(&install_path) {
+    if destination.exists() {
+        if let Some(existing_version) = read_existing_extension_version(&destination) {
             if existing_version > new_version {
                 return Err(format!(
                     "Installed version {} is newer than requested {} for {}",
@@ -994,11 +1067,11 @@ fn install_vsix(vsix_path: String, extensions_root: PathBuf) -> Result<Installed
                 ));
             }
         }
-
-        fs::remove_dir_all(&install_path)
-            .map_err(|e| format!("Failed to replace existing extension directory: {}", e))?;
     }
 
+    fs::create_dir_all(&extensions_root).map_err(|e| e.to_string())?;
+    let staging = tempfile::tempdir_in(&extensions_root).map_err(|e| e.to_string())?;
+    let install_path = staging.path().join("package");
     fs::create_dir_all(&install_path)
         .map_err(|e| format!("Failed to create extension directory: {}", e))?;
 
@@ -1094,6 +1167,19 @@ fn install_vsix(vsix_path: String, extensions_root: PathBuf) -> Result<Installed
         verify_vsix_manifest(&mut verify_archive, &install_path)?;
     }
 
+    let previous = staging.path().join("previous");
+    if destination.exists() {
+        fs::rename(&destination, &previous)
+            .map_err(|e| format!("Could not replace {extension_id}. Close any running extension tools and retry: {e}"))?;
+    }
+    if let Err(err) = fs::rename(&install_path, &destination) {
+        if previous.exists() && fs::rename(&previous, &destination).is_err() {
+            let backup = staging.keep().join("previous");
+            return Err(format!("Failed to install {extension_id}: {err}. Previous copy retained at {}", backup.display()));
+        }
+        return Err(format!("Failed to install {extension_id}: {err}"));
+    }
+
     let mut dependency_list = manifest.extension_dependencies.clone().unwrap_or_default();
     if let Some(pack) = manifest.extension_pack.clone() {
         dependency_list.extend(pack);
@@ -1110,12 +1196,14 @@ fn install_vsix(vsix_path: String, extensions_root: PathBuf) -> Result<Installed
     );
 
     Ok(InstalledExtension {
+        icon_url: None,
+        display_name: manifest.display_name,
         id: extension_id,
         name: manifest.name,
         version: manifest.version,
         publisher: manifest.publisher,
         description: manifest.description,
-        path: install_path.to_string_lossy().to_string(),
+        path: destination.to_string_lossy().to_string(),
         contributes: manifest.contributes.as_ref().map(ExtensionContributes::from_json),
         dependencies: dependency_list,
         categories,
@@ -1136,8 +1224,10 @@ fn validate_manifest(manifest: &ExtensionManifest) -> Result<(), String> {
         return Err("Extension publisher is required".to_string());
     }
 
-    if !manifest.name.chars().all(|c| c.is_lowercase() || c.is_numeric() || c == '-') {
-        return Err("Extension name must be lowercase alphanumeric with hyphens".to_string());
+    for part in [&manifest.publisher, &manifest.name] {
+        if !part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+            return Err("Invalid extension publisher or name".to_string());
+        }
     }
 
     if Version::parse(&manifest.version).is_err() {
@@ -1153,10 +1243,73 @@ fn read_existing_extension_version(path: &Path) -> Option<Version> {
 }
 
 fn read_extension_manifest_from_disk(path: &Path) -> Result<ExtensionManifest, String> {
-    let manifest_path = path.join("package.json");
-    let contents =
-        fs::read_to_string(manifest_path).map_err(|e| format!("Failed to read manifest: {}", e))?;
-    serde_json::from_str(&contents).map_err(|e| format!("Failed to parse manifest: {}", e))
+    serde_json::from_value(localized_manifest(path)?).map_err(|e| format!("Failed to parse manifest: {}", e))
+}
+
+fn localized_manifest(path: &Path) -> Result<serde_json::Value, String> {
+    use dscode_extension_host::PathValidator;
+    use serde_json::Value;
+    let mut validator = PathValidator::new();
+    validator.set_extensions_dir(path.canonicalize().map_err(|e| e.to_string())?);
+    let read_json = |name: &str| -> Result<Value, String> {
+        let file = validator.validate_file_path(path.join(name).to_str().ok_or("Invalid extension path")?)?;
+        let text = fs::read_to_string(file).map_err(|e| format!("Failed to read {name}: {e}"))?;
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("Invalid {name}: {e}"))
+    };
+    let mut manifest = read_json("package.json")?;
+    let mut translations = None;
+    let mut resolve = |field: &mut Value| {
+        let Some(key) = field.as_str().and_then(|s| s.strip_prefix('%')).and_then(|s| s.strip_suffix('%')) else {
+            return;
+        };
+        let table = translations.get_or_insert_with(|| read_json("package.nls.json").unwrap_or(Value::Null));
+        let entry = &table[key];
+        let label = entry.as_str().or_else(|| entry["message"].as_str()).unwrap_or_default();
+        *field = Value::String(label.trim().to_owned());
+    };
+    for name in ["displayName", "description"] {
+        if let Some(field) = manifest.get_mut(name) {
+            resolve(field);
+        }
+    }
+    if let Some(commands) = manifest.pointer_mut("/contributes/commands").and_then(Value::as_array_mut) {
+        for command in commands {
+            for name in ["title", "category"] {
+                if let Some(field) = command.get_mut(name) {
+                    resolve(field);
+                }
+            }
+        }
+    }
+    Ok(manifest)
+}
+
+#[test]
+fn resolves_extension_labels_and_keeps_command_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = json!({
+        "publisher":"sample", "name":"example", "version":"1.0.0",
+        "contributes":{"commands":[
+            {"command":"example.run", "title":"%run.title%", "category":"%category%"},
+            {"command":"example.literal", "title":"Zoom 100%"},
+            {"command":"example.missing", "title":"%missing%"}
+        ], "menus":{"commandPalette":[{"command":"example.run","when":"false"}]}}
+    });
+    fs::write(dir.path().join("package.json"), manifest.to_string()).unwrap();
+    fs::write(dir.path().join("package.nls.json"),
+        r#"{"run.title":{"message":"Run File","comment":["verb"]},"category":"Python"}"#).unwrap();
+    let ext = SessionManager::read_extension_manifest(dir.path()).unwrap();
+    let c = ext.contributes.unwrap();
+    assert_eq!(c.commands[0].command, "example.run");
+    assert_eq!(c.commands[0].title, "Run File");
+    assert_eq!(c.commands[0].category.as_deref(), Some("Python"));
+    assert_eq!(c.commands[1].title, "Zoom 100%");
+    assert!(c.commands[2].title.is_empty());
+    assert_eq!(c.palette_when("example.run").as_deref(), Some("false"));
+    fs::write(dir.path().join("package.nls.json"), "{").unwrap();
+    let c = SessionManager::scan_extension_dir(dir.path()).unwrap().contributes.unwrap();
+    assert!(c.commands[0].title.is_empty());
+    assert_eq!(c.commands[1].title, "Zoom 100%");
 }
 
 fn extract_repository_url(value: &serde_json::Value) -> Option<String> {

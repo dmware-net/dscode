@@ -23,11 +23,13 @@ import {
 import {
   LanguagesAPI,
   CompletionItem,
+  CompletionList,
   Hover,
   Definition,
   Location,
   CodeAction,
   Diagnostic,
+  DiagnosticRelatedInformation,
   DocumentSymbol,
 } from './languages';
 import { LanguageStatusItem, LanguageStatusSeverity } from './common';
@@ -214,13 +216,13 @@ let textDocumentContentAPI: TextDocumentContentAPI;
 /**
  * Initialize the vscode API with the bridge
  */
-export function initializeAPI(bridge: ExtensionHostBridge) {
+export function initializeAPI(bridge: ExtensionHostBridge, activateCommand?: (id: string) => Promise<void>) {
   windowAPI = new WindowAPI(bridge);
-  commandsAPI = new CommandsAPI(bridge);
-  workspaceAPI = new WorkspaceAPI(bridge);
+  commandsAPI = new CommandsAPI(bridge, () => textEditorAPI.getActiveEditor(), activateCommand);
   textDocumentAPI = new TextDocumentAPI(bridge);
-  textEditorAPI = new TextEditorAPI(bridge);
-  languagesAPI = new LanguagesAPI(bridge);
+  workspaceAPI = new WorkspaceAPI(bridge, textDocumentAPI);
+  textEditorAPI = new TextEditorAPI(bridge, textDocumentAPI);
+  languagesAPI = new LanguagesAPI(bridge, textDocumentAPI);
   uiAPI = new UIAPI(bridge);
   terminalAPI = new TerminalAPI(bridge);
   environmentAPI = new EnvironmentAPIImpl(bridge);
@@ -253,29 +255,25 @@ export function registerLoadedExtension<T = any>(
   extensionPath: string,
   packageJSON: any,
   isActive: boolean = false,
-  exports?: T
+  exports?: T,
+  activate?: () => Promise<void>
 ): Extension<T> {
-  return extensionsAPI.registerExtension(extensionId, extensionPath, packageJSON, exports as T);
+  const extension = extensionsAPI.registerExtension(extensionId, extensionPath, packageJSON, exports as T, activate);
+  if (isActive) updateExtensionActivation(extensionId, exports);
+  return extension;
+}
+
+export function unregisterLoadedExtension(id: string) {
+  extensionsAPI.unregisterExtension(id);
 }
 
 /**
  * Update an extension's active state and exports after activation
  */
-export function updateExtensionActivation<T = any>(extensionId: string, exports: T): void {
+export function updateExtensionActivation<T = any>(extensionId: string, exports: T, active = true): void {
   const ext = extensionsAPI.getExtension<T>(extensionId);
   if (ext) {
-    (ext as any)._isActive = true;
-    (ext as any)._exports = exports;
-  }
-}
-
-/**
- * Update an extension's exports without marking it as active (for failed activations)
- * This ensures getExtension().exports returns a usable value instead of undefined
- */
-export function _updateExtensionExports<T = any>(extensionId: string, exports: T): void {
-  const ext = extensionsAPI.getExtension<T>(extensionId);
-  if (ext) {
+    (ext as any)._isActive = active;
     (ext as any)._exports = exports;
   }
 }
@@ -426,6 +424,9 @@ export function __withExtensionActivation<T>(
  * vscode.workspace namespace
  */
 export const workspace = {
+  get textDocuments() {
+    return textDocumentAPI.getAllDocuments();
+  },
   get workspaceFolders() {
     return workspaceAPI.folders;
   },
@@ -525,6 +526,12 @@ export const languages = {
   },
   get createDiagnosticCollection() {
     return languagesAPI.createDiagnosticCollection.bind(languagesAPI);
+  },
+  get getDiagnostics() {
+    return languagesAPI.getDiagnostics.bind(languagesAPI);
+  },
+  get onDidChangeDiagnostics() {
+    return languagesAPI.onDidChangeDiagnostics;
   },
   // Additional providers
   get registerRenameProvider() {
@@ -863,11 +870,13 @@ export {
   TextEditorLineNumbersStyle,
   // Language types
   CompletionItem,
+  CompletionList,
   Hover,
   Definition,
   Location,
   CodeAction,
   Diagnostic,
+  DiagnosticRelatedInformation,
   DocumentSymbol,
   // Terminal types
   Terminal,
@@ -997,6 +1006,10 @@ export const version = '1.93.0';
 
 // Extension context type
 export interface ExtensionContext {
+  extension: Extension<unknown>;
+  storagePath?: string;
+  globalStoragePath: string;
+  logPath: string;
   subscriptions: { dispose(): any }[];
   extensionPath: string;
   extensionUri: Uri;
@@ -1025,6 +1038,10 @@ export enum IndentAction {
   IndentOutdent = 2,
   Outdent = 3,
 }
+
+export enum CodeActionTriggerKind { Invoke = 1, Automatic = 2 }
+export enum SignatureHelpTriggerKind { Invoke = 1, TriggerCharacter = 2, ContentChange = 3 }
+export enum CompletionTriggerKind { Invoke = 0, TriggerCharacter = 1, TriggerForIncompleteCompletions = 2 }
 
 export enum CompletionItemKind {
   Text = 0,

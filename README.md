@@ -9,6 +9,12 @@
 [![Tauri](https://img.shields.io/badge/tauri-%2324C8DB.svg?style=flat&logo=tauri&logoColor=white)](https://tauri.app/)
 [![Svelte](https://img.shields.io/badge/svelte-%23f1413d.svg?style=flat&logo=svelte&logoColor=white)](https://svelte.dev/)
 
+### Local AI with Clowd
+
+Open **Clowd** in the toolbar or press **Ctrl+Shift+I** (**Cmd+Shift+I** on macOS). Choose [Get Clowd](https://github.com/local-llm-net/clowd/releases/latest) to download the optional companion. In Clowd, load a chat model under **Models**, then choose **Coding → API Server → Start Server**. Return to DSCode and select **Reconnect**.
+
+DSCode checks `127.0.0.1:11435/health` and uses the model loaded in Clowd. If API authentication is enabled, set `CLOWD_API_KEY` in DSCode's environment before starting the editor. Only attach code you want to share: **Selection** captures the highlighted text, and **Edit** lets you review a diff before applying an undoable change. Each prompt includes up to four previous exchanges with their selections. Hiding the panel keeps the conversation in memory; **New chat** clears it.
+
 **Ecosystem**
 
 [![crates.io: dscode-core](https://img.shields.io/crates/v/dscode-core?label=dscode-core)](https://crates.io/crates/dscode-core)
@@ -27,19 +33,19 @@
 
 | If you want to… | DSCode gives you |
 |---|---|
-| **Edit code, fast** | A VS Code-like desktop app with sub-second startup and ~60% less memory |
-| **Keep your existing extensions** | A full Node.js extension host with the `vscode.*` API, sandboxed by default |
+| **Edit code** | Split editors, indexed Quick Open, local draft recovery and integrated terminals |
+| **Run extensions** | A Node.js host that implements a subset of the `vscode.*` API |
 | **Build your own tool on top** | Six Rust crates — text buffer, LSP, DAP, terminal, extension host, session — that compose any way you like |
 | **Run an editor headlessly** | The same session, workspace, and extension layer with no UI attached |
 
 ---
 
-## For users: a familiar editor that doesn't cost you a gigabyte of RAM
+## For users: editing and development workflows
 
-- **Sub-second startup.** Native Rust binary, no Electron boot.
-- **~60% less memory** than VS Code on the same workspace.
-- **Your extensions still work.** ESLint, Prettier, GitLens, Python — they run unchanged on the bundled Node.js host.
-- **Secure by default.** Every extension starts with zero permissions, isolated by an OS-native sandbox (macOS `sandbox-exec`, Linux `bubblewrap`, Windows Job Objects).
+- **Editing.** Split a file across two panes, pin tabs, and recover local drafts after a restart.
+- **Testing and debugging.** Launch project tests in a terminal or connect an external debug adapter. See the [desktop guide](docs/development/desktop-workflows.md) for configuration and limitations.
+- **Extension compatibility.** Extensions can read unsaved buffers, provide language features and diagnostics, and apply undoable editor changes. See [supported features and limits](docs/development/desktop-workflows.md#extension-compatibility). Install extensions only from sources you trust.
+- **Performance.** The [Windows benchmark](docs/development/desktop-workflows.md#windows-comparison) measures startup and memory for both DSCode and VS Code on your machine.
 - **Familiar UI.** Monaco editor, xterm.js terminal, VS Code theme compatibility, ARIA-correct components.
 - **Cross-platform.** macOS, Linux, and Windows.
 
@@ -216,7 +222,10 @@ Code examples for each are in [docs/library-guide.md](docs/library-guide.md).
 ```bash
 git clone https://github.com/dmware-net/dscode.git
 cd dscode
-npm install
+npm ci
+npm --prefix extension-host ci --ignore-scripts
+npm --prefix extension-host run build
+bash scripts/download-node.sh --host
 
 npm run tauri:dev        # development with hot reload
 npm run tauri:build      # production bundle
@@ -224,9 +233,13 @@ npm run tauri:build      # production bundle
 
 Production artefacts land in:
 
-- **macOS:** `src-tauri/target/release/bundle/macos/DSCode.app`
-- **Linux:** `src-tauri/target/release/bundle/deb/dscode_*_amd64.deb`
-- **Windows:** `src-tauri/target/release/bundle/msi/DSCode_*_x64.msi`
+- **macOS:** `target/release/bundle/dmg/*.dmg`
+- **Linux:** `target/release/bundle/deb/*.deb` and `target/release/bundle/appimage/*.AppImage`
+- **Windows x64:** `target/release/bundle/nsis/*-setup.exe` and `target/release/bundle/msi/*.msi`
+
+The [Windows installers workflow](https://github.com/dmware-net/dscode/actions/workflows/windows-installers.yml) uploads both packages after testing them. See [local installer checks](docs/development/desktop-workflows.md#windows-installers).
+
+To upgrade on Windows, use **Settings → Updates**, save your work, quit DSCode from the tray and run the same type of installer again. See [Windows upgrade instructions](docs/development/desktop-workflows.md#upgrading-windows-installations).
 
 ### Test and lint
 

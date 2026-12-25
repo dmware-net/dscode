@@ -1,4 +1,5 @@
-import { writable, derived } from 'svelte/store';
+import { writable, derived, get } from 'svelte/store';
+import { applyEditorEdit } from '../lib/extension-edits';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
@@ -9,6 +10,7 @@ import { showQuickPick } from './quickPick';
 import { showInputBox } from './inputBox';
 import { showStatusBarMessage, clearStatusBarMessage } from './statusBarMessage';
 import { editorStore } from './editor';
+import { openDocument } from '../lib/open-document';
 import { workspaceStore } from './workspace';
 import {
   TauriEventName,
@@ -25,6 +27,8 @@ import {
   setOutputChannelVisibility,
 } from './outputChannels';
 import { languageFeaturesManager } from '../lib/language-features';
+import { disposeLiveProviders, registerLiveProvider } from '../lib/language-features/live-providers';
+import { publishExtensionDiagnostics } from '../lib/language-features/monaco-conversions';
 
 export interface ExtensionInfo {
   id: string;
@@ -84,16 +88,6 @@ export async function initializeSession() {
       sessionUnlisten = null;
     }
 
-    // Initialize backend session
-    await sessionCommands.initialize();
-
-    // Load initial state
-    const state = await sessionCommands.getState<SessionState>();
-    sessionState.set(state);
-    setStatusBarItems(state.status_bar_items || []);
-
-    console.log('[Session] Initial state loaded:', state);
-
     /**
      * Session Event Handler
      *
@@ -135,8 +129,6 @@ export async function initializeSession() {
      */
     sessionUnlisten = await listen(TauriEventName.session, (event: any) => {
       const { type, data } = event.payload;
-
-      console.log('[Session] Event received:', type, data);
 
       switch (type) {
         case 'StateChanged':
@@ -250,8 +242,7 @@ export async function initializeSession() {
           break;
 
         case 'DocumentChanged':
-          editorStore.updateContent(data.path, data.content);
-          editorStore.markClean(data.path);
+          editorStore.reload(data.path, data.content);
           break;
 
         case 'EditorDecorations':
@@ -295,14 +286,26 @@ export async function initializeSession() {
           showInputBox(data);
           break;
 
+        case 'EditorEditRequest': {
+          let success = false;
+          try {
+            success = applyEditorEdit(get(editorStore).monacoInstance, data.payload);
+          } catch (error) {
+            console.warn('Extension edit rejected', error);
+          }
+          void invoke('window_execute_command_result', { requestId: data.id, result: {success} })
+            .catch(error => console.warn('Could not acknowledge extension edit', error));
+          break;
+        }
+
         case 'ExecuteCommandRequest':
           {
             (async () => {
               try {
-                await executeCommand(data.command, data.args || []);
+                const result = await executeCommand(data.command, data.args || []);
                 await invoke('window_execute_command_result', {
                   requestId: data.id,
-                  result: { success: true },
+                  result: { success: true, result },
                 });
               } catch (err: any) {
                 await invoke('window_execute_command_result', {
@@ -331,13 +334,11 @@ export async function initializeSession() {
           break;
 
         case 'DiagnosticsUpdated':
-          languageFeaturesManager.publishDiagnostics(data.uri, data.diagnostics || []);
+          publishExtensionDiagnostics(data.uri, data.diagnostics || []);
           break;
 
         case 'DiagnosticsCleared':
-          if (data.uri) {
-            languageFeaturesManager.publishDiagnostics(data.uri, []);
-          }
+          publishExtensionDiagnostics(data.uri, []);
           break;
 
         case 'OpenFolderDialog':
@@ -357,16 +358,22 @@ export async function initializeSession() {
       }
     });
 
-    console.log('[Session] Session initialized and listening for events');
+    await sessionCommands.initialize();
+    const state = await sessionCommands.getState<SessionState>();
+    sessionState.set(state);
+    setStatusBarItems(state.status_bar_items || []);
   } catch (error) {
     console.error('[Session] Failed to initialize:', error);
     sessionError.set(error instanceof Error ? error.message : String(error));
+    throw error;
   } finally {
     sessionLoading.set(false);
   }
 }
 
 export function cleanupSession(): void {
+  disposeLiveProviders();
+  publishExtensionDiagnostics('', []);
   if (sessionUnlisten) {
     sessionUnlisten();
     sessionUnlisten = null;
@@ -467,75 +474,33 @@ async function handleProviderRegistered(data: any): Promise<void> {
   try {
     switch (provider_type) {
       case 'completion':
-        await languageFeaturesManager.registerCompletionProvider(
-          selector,
-          provider_id,
-          owner,
-          trigger_characters || []
-        );
-        break;
       case 'hover':
-        await languageFeaturesManager.registerHoverProvider(selector, provider_id, owner);
-        break;
       case 'definition':
-        await languageFeaturesManager.registerDefinitionProvider(selector, provider_id, owner);
-        break;
       case 'references':
-        await languageFeaturesManager.registerReferencesProvider(selector, provider_id, owner);
-        break;
-      case 'codeAction':
-        console.log('[Session] Code action provider registered:', provider_id);
-        break;
       case 'documentSymbol':
-        await languageFeaturesManager.registerDocumentSymbolsProvider(selector, provider_id, owner);
-        break;
       case 'formatting':
-        await languageFeaturesManager.registerDocumentFormattingProvider(
-          selector,
-          provider_id,
-          owner
-        );
-        break;
+      case 'codeAction':
       case 'rename':
-        await languageFeaturesManager.registerRenameProvider(selector, provider_id, owner, false);
-        break;
       case 'signatureHelp':
-        await languageFeaturesManager.registerSignatureHelpProvider(
-          selector,
-          provider_id,
-          owner,
-          trigger_characters || []
-        );
+      case 'documentHighlight':
+      case 'foldingRange':
+      case 'selectionRange':
+      case 'rangeFormatting':
+      case 'onTypeFormatting':
+      case 'implementation':
+      case 'typeDefinition':
+      case 'declaration':
+        for (const filter of selector.filters) {
+          if (!filter.scheme || filter.scheme === 'file' || filter.scheme === '*') {
+            registerLiveProvider(provider_type, filter.language ?? '*', trigger_characters ?? [], metadata?.retriggerCharacters);
+          }
+        }
         break;
       case 'codeLens':
         await languageFeaturesManager.registerCodeLensProvider(selector, provider_id, owner);
         break;
-      case 'documentHighlight':
-        await languageFeaturesManager.registerDocumentHighlightProvider(
-          selector,
-          provider_id,
-          owner
-        );
-        break;
-      case 'foldingRange':
-        await languageFeaturesManager.registerFoldingRangeProvider(selector, provider_id, owner);
-        break;
-      case 'selectionRange':
-        await languageFeaturesManager.registerSelectionRangeProvider(selector, provider_id, owner);
-        break;
       case 'color':
         await languageFeaturesManager.registerColorProvider(selector, provider_id, owner);
-        break;
-      case 'rangeFormatting':
-        await languageFeaturesManager.registerRangeFormattingProvider(selector, provider_id, owner);
-        break;
-      case 'onTypeFormatting':
-        await languageFeaturesManager.registerOnTypeFormattingProvider(
-          selector,
-          provider_id,
-          owner,
-          trigger_characters || []
-        );
         break;
       case 'semanticTokens':
         await languageFeaturesManager.registerSemanticTokensProvider(
@@ -617,7 +582,7 @@ async function handleLanguageConfigurationChanged(data: any): Promise<void> {
   }
 }
 
-async function handleOpenFolderDialog(): Promise<void> {
+export async function handleOpenFolderDialog(): Promise<void> {
   try {
     const selected = await open({
       directory: true,
@@ -627,17 +592,18 @@ async function handleOpenFolderDialog(): Promise<void> {
 
     if (selected && typeof selected === 'string') {
       await addWorkspaceFolder(selected);
-      workspaceStore.setRootPath(selected);
       const tree = await invoke<any[]>('read_directory', { path: selected });
+      workspaceStore.setRootPath(selected);
       workspaceStore.setFileTree(
         tree.map((node: any) => ({
           ...node,
           dirState: node.node_type === 'directory' ? 'Collapsed' : undefined,
         }))
       );
+      await executeCommand('workbench.view.explorer');
     }
   } catch (error) {
-    console.error('[Session] Failed to open folder dialog:', error);
+    toastStore.show({type: 'error', message: `Could not open folder: ${error}`});
   }
 }
 
@@ -650,9 +616,7 @@ async function handleOpenFileDialog(): Promise<void> {
     });
 
     if (selected && typeof selected === 'string') {
-      const content = await invoke<string>('read_file', { path: selected });
-      const language = await invoke<string>('get_file_language', { path: selected });
-      editorStore.openFile(selected, content, language);
+      await openDocument(selected);
     }
   } catch (error) {
     console.error('[Session] Failed to open file dialog:', error);

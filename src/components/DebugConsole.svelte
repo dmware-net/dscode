@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { debugConsole } from '../lib/stores';
+  import { debugConsole, debugSession } from '../lib/stores';
+  import { inspect, logDebug, selectedFrame } from '../lib/debug-session';
   import { onMount, onDestroy } from 'svelte';
 
   export let visible = false;
@@ -33,21 +34,20 @@
     }, 0);
   }
 
-  function handleSubmit(event: Event) {
+  async function handleSubmit(event: Event) {
     event.preventDefault();
     if (inputValue.trim()) {
-      // Add user input to console
-      debugConsole.update((msgs) => [...msgs, `> ${inputValue}`]);
-
-      // In a real implementation, would evaluate expression and show result
-      console.log('[DebugConsole] Evaluating:', inputValue);
-
-      // Mock response
-      setTimeout(() => {
-        debugConsole.update((msgs) => [...msgs, `← undefined`]);
-      }, 100);
-
+      const expression = inputValue;
       inputValue = '';
+      logDebug(`> ${expression}`);
+      try {
+        const { result } = await inspect<{result: string}>('evaluate', {
+          expression, frameId: $selectedFrame ?? undefined, context: 'repl',
+        });
+        logDebug(`← ${result}`);
+      } catch (error) {
+        logDebug(`Error: ${error}`);
+      }
     }
   }
 
@@ -111,7 +111,8 @@
         type="text"
         bind:value={inputValue}
         on:keydown={handleKeyDown}
-        placeholder="Evaluate expression..."
+        disabled={!$debugSession}
+        placeholder={$debugSession ? 'Evaluate expression...' : 'Start debugging to evaluate expressions'}
         class="input-field"
       />
     </div>

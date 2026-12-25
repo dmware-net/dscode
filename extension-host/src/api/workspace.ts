@@ -15,9 +15,8 @@ import {
 } from './events';
 import { Uri } from './uri';
 import { WorkspaceEdit, TextEdit } from './textEditor';
-import { Range, TextDocument } from './textDocument';
+import { Range, TextDocument, TextDocumentAPI } from './textDocument';
 import * as path from 'path';
-import * as fs from 'fs';
 
 // Types for workspace edit serialization
 interface WorkspaceEditEntry {
@@ -95,7 +94,7 @@ export class WorkspaceAPI {
   // Workspace trust - always trusted for now
   readonly isTrusted: boolean = true;
 
-  constructor(private bridge: ExtensionHostBridge) {
+  constructor(private bridge: ExtensionHostBridge, private documents = new TextDocumentAPI(bridge)) {
     // Request workspace folders from main app
     this.loadWorkspaceFolders();
     this.loadConfiguration();
@@ -103,20 +102,52 @@ export class WorkspaceAPI {
   }
 
   private setupEventListeners(): void {
-    this.bridge.on('textDocumentChanged', (data: TextDocumentChangeEvent) => {
-      this._onDidChangeTextDocument.fire(data);
+    this.bridge.on('textDocumentChanged', (data: {
+      uri: string;
+      version: number;
+      contentChanges: {
+        rangeOffset: number; rangeLength: number; text: string;
+        range?: { startLineNumber: number; startColumn: number; endLineNumber: number; endColumn: number };
+      }[];
+    }) => {
+      const document = this.documents.getDocument(data.uri);
+      if (!document || data.version <= document.version) return;
+      const contentChanges = data.contentChanges.map((change) => ({
+        ...change,
+        range: change.range ? new Range(
+          change.range.startLineNumber - 1, change.range.startColumn - 1,
+          change.range.endLineNumber - 1, change.range.endColumn - 1
+        ) : new Range(document.positionAt(change.rangeOffset), document.positionAt(change.rangeOffset + change.rangeLength)),
+      }));
+      let text = document.getText();
+      for (const change of [...contentChanges].sort((a, b) => b.rangeOffset - a.rangeOffset)) {
+        text = text.slice(0, change.rangeOffset) + change.text + text.slice(change.rangeOffset + change.rangeLength);
+      }
+      document.updateContent(text, data.version);
+      document.isDirty = true;
+      this._onDidChangeTextDocument.fire({ document, contentChanges });
     });
 
-    this.bridge.on('textDocumentSaved', (data: TextDocument) => {
-      this._onDidSaveTextDocument.fire(data);
+    this.bridge.on('textDocumentSaved', ({ uri }: {uri: string}) => {
+      const document = this.documents.getDocument(uri);
+      if (!document) return;
+      document.isDirty = false;
+      this._onDidSaveTextDocument.fire(document);
     });
 
-    this.bridge.on('textDocumentOpened', (data: TextDocument) => {
-      this._onDidOpenTextDocument.fire(data);
+    this.bridge.on('textDocumentOpened', (data: {
+      uri: string; text: string; languageId: string; version: number; isDirty: boolean;
+    }) => {
+      const existing = this.documents.getDocument(data.uri);
+      const document = this.documents.register(data.uri, data.text, data.languageId, data.version, data.isDirty);
+      if (!existing) this._onDidOpenTextDocument.fire(document);
     });
 
-    this.bridge.on('textDocumentClosed', (data: TextDocument) => {
-      this._onDidCloseTextDocument.fire(data);
+    this.bridge.on('textDocumentClosed', ({ uri }: {uri: string}) => {
+      const document = this.documents.getDocument(uri);
+      if (!document) return;
+      this.documents.closeDocument(uri);
+      this._onDidCloseTextDocument.fire(document);
     });
 
     this.bridge.on('workspaceFoldersChanged', (data: WorkspaceFoldersChangeEvent) => {
@@ -228,17 +259,13 @@ export class WorkspaceAPI {
   /**
    * Open a text document
    */
-  async openTextDocument(uri: string | { fsPath: string }): Promise<OpenTextDocumentResult> {
+  async openTextDocument(uri: string | { fsPath: string }): Promise<TextDocument> {
     const filePath = typeof uri === 'string' ? uri : uri.fsPath;
-
-    const content = fs.readFileSync(filePath, 'utf-8');
-
-    return {
-      uri: { fsPath: filePath, scheme: 'file' },
-      fileName: filePath,
-      getText: () => content,
-      lineCount: content.split('\n').length,
-    };
+    const existing = this.documents.getDocument(filePath);
+    if (existing) return existing;
+    const document = await this.documents.openTextDocument(filePath);
+    this._onDidOpenTextDocument.fire(document);
+    return document;
   }
 
   /**
@@ -328,6 +355,16 @@ export class WorkspaceAPI {
         }
       }
 
+      if (edits.length && !createFiles.length && !deleteFiles.length && !renameFiles.length &&
+          edits.every(edit => edit.uri === edits[0].uri)) {
+        const doc = this.documents.getDocument(edits[0].uri);
+        if (doc) {
+          const applied = await this.bridge.request('applyEdits', {
+            uri: doc.fileName, version: doc.version, edits,
+          }) as {success: boolean};
+          return applied.success;
+        }
+      }
       const result = (await this.bridge.request('workspace-apply-edit', {
         edits,
         createFiles,

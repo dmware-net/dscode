@@ -207,6 +207,17 @@ impl TextDocumentRegistry {
 
         // Update version
         document.version = version;
+        document.is_dirty = true;
+        for change in &content_changes {
+            let added = change.text.matches('\n').count();
+            document.line_count = match &change.range {
+                Some(range) => {
+                    let removed = range.end.line.saturating_sub(range.start.line) as usize;
+                    document.line_count.saturating_sub(removed) + added
+                }
+                None => added + 1,
+            };
+        }
 
         let event = TextDocumentChangeEvent { document: document.clone(), content_changes };
 

@@ -65,7 +65,7 @@ fn setup_app(app: &mut tauri::App<Wry>) -> SetupResult {
                 let sm = sm.clone();
                 tauri::async_runtime::spawn(async move {
                     info!("[App] Main window destroyed, shutting down session");
-                    if let Err(e) = sm.shutdown().await {
+                    if let Err(e) = sm.read().await.shutdown().await {
                         error!("[App] Session shutdown error: {e}");
                     }
                 });
@@ -73,8 +73,7 @@ fn setup_app(app: &mut tauri::App<Wry>) -> SetupResult {
         });
     }
 
-    let lsp_manager = app.state::<tokio::sync::Mutex<LspManager>>().inner().clone();
-    register_defaults_async(lsp_manager);
+    register_defaults_async(app.handle().clone());
 
     Ok(())
 }
@@ -111,20 +110,12 @@ fn build_tray(app: &mut tauri::App<Wry>) -> SetupResult {
         .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click { button: tauri::tray::MouseButton::Left, .. } = event {
-                if let Some(window) = tray.app_handle().get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    info!("[Tray] Window restored via tray click");
-                }
+                let _ = crate::commands::restore_from_tray(tray.app_handle().clone());
             }
         })
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                    info!("[Tray] Window restored via menu");
-                }
+                let _ = crate::commands::restore_from_tray(app.clone());
             }
             "quit" => {
                 info!("[Tray] Quit requested");
@@ -186,8 +177,9 @@ fn start_session_initialization(session_manager: Arc<RwLock<SessionManager>>) {
 }
 
 /// Register default LSP servers asynchronously after app startup
-pub fn register_defaults_async(lsp_manager: Arc<tokio::sync::Mutex<LspManager>>) {
+fn register_defaults_async(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
+        let lsp_manager = app.state::<tokio::sync::Mutex<LspManager>>();
         let manager = lsp_manager.lock().await;
         manager.register_defaults().await;
     });

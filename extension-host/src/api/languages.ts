@@ -5,11 +5,14 @@
  */
 
 import { ExtensionHostBridge } from '../bridge';
-import { TextDocument, Position, Range } from './textDocument';
+import { TextDocument, TextDocumentAPI, Position, Range } from './textDocument';
 import { WorkspaceEdit } from './textEditor';
+import { Uri } from './uri';
+import { EventEmitter } from './events';
 import {
   CancellationToken,
   CodeLens,
+  CodeActionKind,
   DocumentLink,
   DocumentHighlight,
   InlayHint,
@@ -38,20 +41,16 @@ export interface DocumentFilter {
   pattern?: string;
 }
 
-export type DocumentSelector = DocumentFilter[];
+export type DocumentSelector = DocumentFilter | (string | DocumentFilter)[];
 
 function normalizeSelector(selector: DocumentSelector | string | string[]): DocumentFilter[] {
   if (Array.isArray(selector)) {
-    if (selector.length === 0) return [];
-    if (typeof selector[0] === 'string') {
-      return (selector as string[]).map((lang) => ({ language: lang }));
-    }
-    return selector as DocumentFilter[];
+    return selector.map(item => typeof item === 'string' ? {language: item} : item);
   }
   if (typeof selector === 'string') {
     return [{ language: selector }];
   }
-  return [];
+  return selector && typeof selector === 'object' ? [selector] : [];
 }
 
 function selectorMatchesLanguage(
@@ -63,10 +62,10 @@ function selectorMatchesLanguage(
     if (filter.language && filter.language !== languageId && filter.language !== '*') {
       return false;
     }
-    if (filter.scheme && uri && !uri.startsWith(filter.scheme + ':')) {
+    if (filter.scheme && uri && filter.scheme !== '*' && filter.scheme !== (uri.match(/^([a-z][\w+.-]*):\/\//i)?.[1] ?? 'file')) {
       return false;
     }
-    if (filter.pattern && uri && !globMatch(filter.pattern, uri)) {
+    if (filter.pattern && uri && (typeof filter.pattern !== 'string' || !globMatch(filter.pattern, uri.replace(/\\/g, '/')))) {
       return false;
     }
     return true;
@@ -75,23 +74,21 @@ function selectorMatchesLanguage(
 
 function globMatch(pattern: string, text: string): boolean {
   if (pattern === '*') return true;
-  if (pattern.includes('*')) {
-    const parts = pattern.split('*');
-    if (parts.length === 2) {
-      return text.startsWith(parts[0]) && text.endsWith(parts[1]);
-    }
-  }
-  return pattern === text;
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  const expression = escaped.replace(/\*\*\/|\*\*|\*|\?/g, token =>
+    token === '**/' ? '(?:.*/)?' : token === '**' ? '.*' : token === '*' ? '[^/]*' : '[^/]');
+  return new RegExp(`^${expression}$`).test(pattern.includes('/') ? text : text.split('/').pop() ?? '');
 }
 
 function selectorToLanguagesArray(selector: DocumentSelector | string | string[]): string[] {
   const filters = normalizeSelector(selector);
-  return [...new Set(filters.map((f) => f.language).filter((l): l is string => !!l))];
+  return [...new Set(filters.map((f) => f.language || '*'))];
 }
 
 interface ProviderEntry<T> {
   provider: T;
   selector: DocumentFilter[];
+  triggers?: string[];
 }
 
 export class CompletionItem {
@@ -109,9 +106,8 @@ export class CompletionItem {
   command?: { title: string; command: string; arguments?: unknown[] };
 }
 
-export interface CompletionList {
-  isIncomplete: boolean;
-  items: CompletionItem[];
+export class CompletionList {
+  constructor(public items: CompletionItem[] = [], public isIncomplete = false) {}
 }
 
 export class Hover {
@@ -127,22 +123,26 @@ export interface Definition {
 }
 
 export class Location {
+  public range: Range;
   constructor(
     public uri: { path: string; fsPath: string },
-    public range: Range
-  ) {}
+    range: Range | Position
+  ) {
+    this.range = range instanceof Position ? new Range(range, range) : range;
+  }
 }
 
 export class CodeAction {
   constructor(
     public title: string,
-    public kind?: string
+    public kind?: string | CodeActionKind
   ) {}
 
   edit?: WorkspaceEdit;
   command?: { title: string; command: string; arguments?: unknown[] };
   diagnostics?: Diagnostic[];
   isPreferred?: boolean;
+  disabled?: {reason: string};
 }
 
 export class Diagnostic {
@@ -157,6 +157,10 @@ export class Diagnostic {
   relatedInformation?: { location: Location; message: string }[];
 }
 
+export class DiagnosticRelatedInformation {
+  constructor(public location: Location, public message: string) {}
+}
+
 export class DocumentSymbol {
   constructor(
     public name: string,
@@ -166,7 +170,7 @@ export class DocumentSymbol {
     public selectionRange: Range
   ) {}
 
-  children?: DocumentSymbol[];
+  children: DocumentSymbol[] = [];
 }
 
 // Provider interfaces
@@ -213,7 +217,7 @@ export interface CodeActionProvider {
   provideCodeActions(
     document: TextDocument,
     range: Range,
-    context: { diagnostics: Diagnostic[] },
+    context: { diagnostics: Diagnostic[]; only?: CodeActionKind; triggerKind: number },
     token?: CancellationToken
   ): CodeAction[] | null | undefined | Promise<CodeAction[] | null | undefined>;
 }
@@ -538,14 +542,15 @@ export class LanguagesAPI {
     ProviderEntry<InlineCompletionItemProvider>[]
   >();
 
-  constructor(private bridge: ExtensionHostBridge) {
+  constructor(private bridge: ExtensionHostBridge, private documents?: TextDocumentAPI) {
     this.setupMessageHandlers();
   }
 
   private addProviders<T>(
     store: Map<string, ProviderEntry<T>[]>,
     selector: DocumentSelector | string | string[],
-    provider: T
+    provider: T,
+    triggers?: string[]
   ): string[] {
     const filters = normalizeSelector(selector);
     const languages = selectorToLanguagesArray(selector);
@@ -553,7 +558,7 @@ export class LanguagesAPI {
       if (!store.has(language)) {
         store.set(language, []);
       }
-      store.get(language)!.push({ provider, selector: filters });
+      store.get(language)!.push({ provider, selector: filters, triggers });
     }
     return languages;
   }
@@ -582,15 +587,23 @@ export class LanguagesAPI {
 
   private getProvidersForLanguage<T>(
     store: Map<string, ProviderEntry<T>[]>,
-    languageId: string
+    languageId: string,
+    uri?: string,
+    trigger?: string
   ): T[] {
-    const entries = store.get(languageId) || [];
-    return entries.map((entry) => entry.provider);
+    const entries = [...(store.get(languageId) ?? []), ...(store.get('*') ?? [])];
+    const path = typeof uri === 'string' ? uri : undefined;
+    return [...new Set(entries.filter(entry =>
+      (!trigger || !entry.triggers || entry.triggers.includes(trigger)) &&
+      selectorMatchesLanguage(entry.selector, languageId, path)
+    ).map(entry => entry.provider))];
   }
 
   private createTextDocument(rawDocument: any, languageId: string): TextDocument {
     const rawUri = rawDocument?.uri;
     const uriString = typeof rawUri === 'string' ? rawUri : rawUri?.fsPath || rawUri?.path || '';
+    const live = this.documents?.getDocument(uriString);
+    if (live) return live;
     const fsPath = uriString.replace(/^file:\/\//, '');
 
     return new TextDocument(
@@ -619,6 +632,7 @@ export class LanguagesAPI {
   }
 
   private async getDocumentFromRequest(data: any): Promise<TextDocument> {
+    data.token ??= { isCancellationRequested: false, onCancellationRequested: () => ({dispose() {}}) };
     const document = data?.document || {};
     if (typeof document.text === 'string') {
       return this.createTextDocument(document, data?.languageId);
@@ -631,6 +645,8 @@ export class LanguagesAPI {
     if (!uriString) {
       return this.createTextDocument(document, data?.languageId);
     }
+    const live = this.documents?.getDocument(uriString);
+    if (live) return live;
 
     try {
       const opened = (await this.bridge.request('openTextDocument', { path: uriString })) as any;
@@ -653,8 +669,8 @@ export class LanguagesAPI {
     // Handle requests from main process to trigger providers
 
     // Completion provider
-    this.bridge.on('provideCompletion', async (data: any) => {
-      const providers = this.getProvidersForLanguage(this.completionProviders, data.languageId);
+    this.bridge.on('provideCompletion', async (data: any, respond: Function) => {
+      const providers = this.getProvidersForLanguage(this.completionProviders, data.languageId, data.document?.uri, data.context?.triggerCharacter);
       const results: CompletionItem[] = [];
       const document = await this.getDocumentFromRequest(data);
       const position = this.createPosition(data.position);
@@ -678,12 +694,12 @@ export class LanguagesAPI {
         }
       }
 
-      this.bridge.send('completionResult', { requestId: data.requestId, items: results });
+      respond({ items: results });
     });
 
     // Hover provider
     this.bridge.on('provideHover', async (data: any, respond: Function) => {
-      const providers = this.getProvidersForLanguage(this.hoverProviders, data.languageId);
+      const providers = this.getProvidersForLanguage(this.hoverProviders, data.languageId, data.document?.uri);
       const document = await this.getDocumentFromRequest(data);
       const position = this.createPosition(data.position);
 
@@ -708,7 +724,7 @@ export class LanguagesAPI {
 
     // Definition provider
     this.bridge.on('provideDefinition', async (data: any, respond: Function) => {
-      const providers = this.getProvidersForLanguage(this.definitionProviders, data.languageId);
+      const providers = this.getProvidersForLanguage(this.definitionProviders, data.languageId, data.document?.uri);
       const document = await this.getDocumentFromRequest(data);
       const position = this.createPosition(data.position);
 
@@ -736,7 +752,7 @@ export class LanguagesAPI {
     });
 
     this.bridge.on('provideImplementation', async (data: any, respond: Function) => {
-      const providers = this.getProvidersForLanguage(this.implementationProviders, data.languageId);
+      const providers = this.getProvidersForLanguage(this.implementationProviders, data.languageId, data.document?.uri);
       const document = await this.getDocumentFromRequest(data);
       const position = this.createPosition(data.position);
 
@@ -757,7 +773,7 @@ export class LanguagesAPI {
     });
 
     this.bridge.on('provideTypeDefinition', async (data: any, respond: Function) => {
-      const providers = this.getProvidersForLanguage(this.typeDefinitionProviders, data.languageId);
+      const providers = this.getProvidersForLanguage(this.typeDefinitionProviders, data.languageId, data.document?.uri);
       const document = await this.getDocumentFromRequest(data);
       const position = this.createPosition(data.position);
 
@@ -778,7 +794,7 @@ export class LanguagesAPI {
     });
 
     this.bridge.on('provideDeclaration', async (data: any, respond: Function) => {
-      const providers = this.getProvidersForLanguage(this.declarationProviders, data.languageId);
+      const providers = this.getProvidersForLanguage(this.declarationProviders, data.languageId, data.document?.uri);
       const document = await this.getDocumentFromRequest(data);
       const position = this.createPosition(data.position);
 
@@ -800,7 +816,7 @@ export class LanguagesAPI {
 
     // Reference provider
     this.bridge.on('provideReferences', async (data: any, respond: Function) => {
-      const providers = this.getProvidersForLanguage(this.referenceProviders, data.languageId);
+      const providers = this.getProvidersForLanguage(this.referenceProviders, data.languageId, data.document?.uri);
       const document = await this.getDocumentFromRequest(data);
       const position = this.createPosition(data.position);
 
@@ -832,7 +848,7 @@ export class LanguagesAPI {
 
     // Code action provider
     this.bridge.on('provideCodeActions', async (data: any, respond: Function) => {
-      const providers = this.getProvidersForLanguage(this.codeActionProviders, data.languageId);
+      const providers = this.getProvidersForLanguage(this.codeActionProviders, data.languageId, data.document?.uri);
       const allActions: CodeAction[] = [];
       const document = await this.getDocumentFromRequest(data);
       const range = this.createRange(data.range);
@@ -842,7 +858,13 @@ export class LanguagesAPI {
           const result = await provider.provideCodeActions(
             document,
             range,
-            { diagnostics: data.diagnostics || [] },
+            {
+              diagnostics: (data.diagnostics ?? []).map((d: Diagnostic) => ({
+                ...d, range: this.createRange(d.range),
+              })),
+              only: data.only ? CodeActionKind.Empty.append(data.only) : undefined,
+              triggerKind: data.triggerKind ?? 1,
+            },
             data.token
           );
 
@@ -857,9 +879,10 @@ export class LanguagesAPI {
       respond({
         actions: allActions.map((a) => ({
           title: a.title,
-          kind: a.kind,
-          edit: a.edit,
-          command: a.command,
+          kind: typeof a.kind === 'string' ? a.kind : a.kind?.value,
+          edit: a.edit?.entries(),
+          disabled: a.disabled?.reason,
+          command: typeof a.command === 'string' ? a : a.command,
           isPreferred: a.isPreferred,
         })),
       });
@@ -867,7 +890,7 @@ export class LanguagesAPI {
 
     // Document symbol provider
     this.bridge.on('provideDocumentSymbols', async (data: any, respond: Function) => {
-      const providers = this.getProvidersForLanguage(this.symbolProviders, data.languageId);
+      const providers = this.getProvidersForLanguage(this.symbolProviders, data.languageId, data.document?.uri);
       const document = await this.getDocumentFromRequest(data);
 
       for (const provider of providers) {
@@ -890,7 +913,7 @@ export class LanguagesAPI {
 
     // Document formatting provider
     this.bridge.on('provideDocumentFormatting', async (data: any, respond: Function) => {
-      const providers = this.getProvidersForLanguage(this.formattingProviders, data.languageId);
+      const providers = this.getProvidersForLanguage(this.formattingProviders, data.languageId, data.document?.uri);
       const document = await this.getDocumentFromRequest(data);
 
       for (const provider of providers) {
@@ -922,7 +945,7 @@ export class LanguagesAPI {
     });
 
     this.bridge.on('provideSignatureHelp', async (data: any, respond: Function) => {
-      const providers = this.getProvidersForLanguage(this.signatureHelpProviders, data.languageId);
+      const providers = this.getProvidersForLanguage(this.signatureHelpProviders, data.languageId, data.document?.uri, data.context?.triggerCharacter);
       const document = await this.getDocumentFromRequest(data);
       const position = this.createPosition(data.position);
 
@@ -947,7 +970,7 @@ export class LanguagesAPI {
     });
 
     this.bridge.on('provideRename', async (data: any, respond: Function) => {
-      const providers = this.getProvidersForLanguage(this.renameProviders, data.languageId);
+      const providers = this.getProvidersForLanguage(this.renameProviders, data.languageId, data.document?.uri);
       const document = await this.getDocumentFromRequest(data);
       const position = this.createPosition(data.position);
 
@@ -960,11 +983,12 @@ export class LanguagesAPI {
             data.token
           );
           if (result) {
-            respond(result);
+            respond({ edits: result.entries() });
             return;
           }
         } catch (error) {
-          console.error('[Languages] Rename provider error:', error);
+          respond({ rejectReason: error instanceof Error ? error.message : String(error) });
+          return;
         }
       }
 
@@ -972,7 +996,7 @@ export class LanguagesAPI {
     });
 
     this.bridge.on('prepareRename', async (data: any, respond: Function) => {
-      const providers = this.getProvidersForLanguage(this.renameProviders, data.languageId);
+      const providers = this.getProvidersForLanguage(this.renameProviders, data.languageId, data.document?.uri);
       const document = await this.getDocumentFromRequest(data);
       const position = this.createPosition(data.position);
 
@@ -988,7 +1012,8 @@ export class LanguagesAPI {
             return;
           }
         } catch (error) {
-          console.error('[Languages] Prepare rename provider error:', error);
+          respond({ rejectReason: error instanceof Error ? error.message : String(error) });
+          return;
         }
       }
 
@@ -1036,7 +1061,7 @@ export class LanguagesAPI {
     this.bridge.on('provideDocumentHighlights', async (data: any, respond: Function) => {
       const providers = this.getProvidersForLanguage(
         this.documentHighlightProviders,
-        data.languageId
+        data.languageId, data.document?.uri
       );
       const document = await this.getDocumentFromRequest(data);
       const position = this.createPosition(data.position);
@@ -1057,7 +1082,7 @@ export class LanguagesAPI {
     });
 
     this.bridge.on('provideFoldingRanges', async (data: any, respond: Function) => {
-      const providers = this.getProvidersForLanguage(this.foldingRangeProviders, data.languageId);
+      const providers = this.getProvidersForLanguage(this.foldingRangeProviders, data.languageId, data.document?.uri);
       const document = await this.getDocumentFromRequest(data);
 
       for (const provider of providers) {
@@ -1080,7 +1105,7 @@ export class LanguagesAPI {
     });
 
     this.bridge.on('provideSelectionRanges', async (data: any, respond: Function) => {
-      const providers = this.getProvidersForLanguage(this.selectionRangeProviders, data.languageId);
+      const providers = this.getProvidersForLanguage(this.selectionRangeProviders, data.languageId, data.document?.uri);
       const document = await this.getDocumentFromRequest(data);
       const positions = (data.positions || []).map((position: any) =>
         this.createPosition(position)
@@ -1120,7 +1145,7 @@ export class LanguagesAPI {
     this.bridge.on('provideRangeFormatting', async (data: any, respond: Function) => {
       const providers = this.getProvidersForLanguage(
         this.rangeFormattingProviders,
-        data.languageId
+        data.languageId, data.document?.uri
       );
       const document = await this.getDocumentFromRequest(data);
       const range = this.createRange(data.range);
@@ -1148,7 +1173,7 @@ export class LanguagesAPI {
     this.bridge.on('provideOnTypeFormatting', async (data: any, respond: Function) => {
       const providers = this.getProvidersForLanguage(
         this.onTypeFormattingProviders,
-        data.languageId
+        data.languageId, data.document?.uri, data.ch
       );
       const document = await this.getDocumentFromRequest(data);
       const position = this.createPosition(data.position);
@@ -1269,10 +1294,10 @@ export class LanguagesAPI {
   private serializeDocumentSymbol(symbol: DocumentSymbol): any {
     return {
       name: symbol.name,
-      detail: symbol.detail,
+      detail: symbol.detail ?? '',
       kind: symbol.kind,
       range: symbol.range,
-      selectionRange: symbol.selectionRange,
+      selectionRange: symbol.selectionRange ?? symbol.range,
       children: symbol.children?.map((c) => this.serializeDocumentSymbol(c)) || [],
     };
   }
@@ -1282,7 +1307,7 @@ export class LanguagesAPI {
     provider: CompletionItemProvider,
     ...triggerCharacters: string[]
   ): { dispose(): void } {
-    const languages = this.addProviders(this.completionProviders, selector, provider);
+    const languages = this.addProviders(this.completionProviders, selector, provider, triggerCharacters);
     const normalizedSelector = normalizeSelector(selector);
 
     this.bridge.send('registerCompletionProvider', {
@@ -1403,9 +1428,37 @@ export class LanguagesAPI {
     };
   }
 
-  // Diagnostics collection
+  private collections = new Set<DiagnosticCollection>();
+  private diagnosticsChanged = new EventEmitter<{uris: Uri[]}>();
+  readonly onDidChangeDiagnostics = this.diagnosticsChanged.event;
+
+  getDiagnostics(uri: Uri): Diagnostic[];
+  getDiagnostics(): [Uri, Diagnostic[]][];
+  getDiagnostics(uri?: Uri) {
+    if (uri) return [...this.collections].flatMap(collection => collection.get(uri) ?? []);
+    const all = new Map<string, [Uri, Diagnostic[]]>();
+    for (const collection of this.collections) {
+      collection.forEach((resource, items) => {
+        const entry = all.get(resource.fsPath);
+        if (entry) entry[1].push(...items);
+        else all.set(resource.fsPath, [resource, [...items]]);
+      });
+    }
+    return [...all.values()];
+  }
+
   createDiagnosticCollection(name?: string): DiagnosticCollection {
-    return new DiagnosticCollection(this.bridge, name);
+    const collection = new DiagnosticCollection(name ?? '', uris => {
+      for (const uri of uris) {
+        const diagnostics = this.getDiagnostics(uri);
+        void this.bridge.send(diagnostics.length ? 'updateDiagnostics' : 'clearDiagnostics', {
+          uri: uri.fsPath, diagnostics,
+        }).catch(error => console.error('[Languages] Diagnostics failed', error));
+      }
+      if (uris.length) this.diagnosticsChanged.fire({uris});
+    }, () => this.collections.delete(collection));
+    this.collections.add(collection);
+    return collection;
   }
 
   // Additional Language Providers
@@ -1416,6 +1469,7 @@ export class LanguagesAPI {
     const languages = this.addProviders(this.renameProviders, selector, provider);
     this.bridge.send('registerRenameProvider', {
       languages,
+      selector: normalizeSelector(selector),
       prepareProvider: Boolean(provider.prepareRename),
     });
     return {
@@ -1428,10 +1482,14 @@ export class LanguagesAPI {
   registerSignatureHelpProvider(
     selector: DocumentSelector | string | string[],
     provider: SignatureHelpProvider,
-    ...triggerCharacters: string[]
+    ...triggers: (string | {triggerCharacters: string[]; retriggerCharacters?: string[]})[]
   ): { dispose(): void } {
-    const languages = this.addProviders(this.signatureHelpProviders, selector, provider);
-    this.bridge.send('registerSignatureHelpProvider', { languages, triggerCharacters });
+    const triggerCharacters = triggers.flatMap(t => typeof t === 'string' ? [t] : t.triggerCharacters);
+    const retriggerCharacters = triggers.flatMap(t => typeof t === 'string' ? [] : t.retriggerCharacters ?? []);
+    const languages = this.addProviders(this.signatureHelpProviders, selector, provider, [...triggerCharacters, ...retriggerCharacters]);
+    this.bridge.send('registerSignatureHelpProvider', {
+      languages, triggerCharacters, retriggerCharacters, metadata: {retriggerCharacters}, selector: normalizeSelector(selector),
+    });
     return {
       dispose: () => {
         this.removeProviders(this.signatureHelpProviders, languages, provider);
@@ -1483,7 +1541,7 @@ export class LanguagesAPI {
     provider: FoldingRangeProvider
   ): { dispose(): void } {
     const languages = this.addProviders(this.foldingRangeProviders, selector, provider);
-    this.bridge.send('registerFoldingRangeProvider', { languages });
+    this.bridge.send('registerFoldingRangeProvider', { languages, selector: normalizeSelector(selector) });
     return {
       dispose: () => {
         this.removeProviders(this.foldingRangeProviders, languages, provider);
@@ -1496,7 +1554,7 @@ export class LanguagesAPI {
     provider: SelectionRangeProvider
   ): { dispose(): void } {
     const languages = this.addProviders(this.selectionRangeProviders, selector, provider);
-    this.bridge.send('registerSelectionRangeProvider', { languages });
+    this.bridge.send('registerSelectionRangeProvider', { languages, selector: normalizeSelector(selector) });
     return {
       dispose: () => {
         this.removeProviders(this.selectionRangeProviders, languages, provider);
@@ -1552,7 +1610,7 @@ export class LanguagesAPI {
     provider: DocumentRangeFormattingEditProvider
   ): { dispose(): void } {
     const languages = this.addProviders(this.rangeFormattingProviders, selector, provider);
-    this.bridge.send('registerRangeFormattingProvider', { languages });
+    this.bridge.send('registerRangeFormattingProvider', { languages, selector: normalizeSelector(selector) });
     return {
       dispose: () => {
         this.removeProviders(this.rangeFormattingProviders, languages, provider);
@@ -1566,9 +1624,10 @@ export class LanguagesAPI {
     firstTriggerCharacter: string,
     ...moreTriggerCharacters: string[]
   ): { dispose(): void } {
-    const languages = this.addProviders(this.onTypeFormattingProviders, selector, provider);
+    const languages = this.addProviders(this.onTypeFormattingProviders, selector, provider, [firstTriggerCharacter, ...moreTriggerCharacters]);
     this.bridge.send('registerOnTypeFormattingProvider', {
       languages,
+      selector: normalizeSelector(selector),
       triggerCharacters: [firstTriggerCharacter, ...moreTriggerCharacters],
     });
     return {
@@ -1595,7 +1654,7 @@ export class LanguagesAPI {
     provider: DocumentHighlightProvider
   ): { dispose(): void } {
     const languages = this.addProviders(this.documentHighlightProviders, selector, provider);
-    this.bridge.send('registerDocumentHighlightProvider', { languages });
+    this.bridge.send('registerDocumentHighlightProvider', { languages, selector: normalizeSelector(selector) });
     return {
       dispose: () => {
         this.removeProviders(this.documentHighlightProviders, languages, provider);
@@ -1608,7 +1667,7 @@ export class LanguagesAPI {
     provider: ImplementationProvider
   ): { dispose(): void } {
     const languages = this.addProviders(this.implementationProviders, selector, provider);
-    this.bridge.send('registerImplementationProvider', { languages });
+    this.bridge.send('registerImplementationProvider', { languages, selector: normalizeSelector(selector) });
     return {
       dispose: () => {
         this.removeProviders(this.implementationProviders, languages, provider);
@@ -1621,7 +1680,7 @@ export class LanguagesAPI {
     provider: TypeDefinitionProvider
   ): { dispose(): void } {
     const languages = this.addProviders(this.typeDefinitionProviders, selector, provider);
-    this.bridge.send('registerTypeDefinitionProvider', { languages });
+    this.bridge.send('registerTypeDefinitionProvider', { languages, selector: normalizeSelector(selector) });
     return {
       dispose: () => {
         this.removeProviders(this.typeDefinitionProviders, languages, provider);
@@ -1634,7 +1693,7 @@ export class LanguagesAPI {
     provider: DeclarationProvider
   ): { dispose(): void } {
     const languages = this.addProviders(this.declarationProviders, selector, provider);
-    this.bridge.send('registerDeclarationProvider', { languages });
+    this.bridge.send('registerDeclarationProvider', { languages, selector: normalizeSelector(selector) });
     return {
       dispose: () => {
         this.removeProviders(this.declarationProviders, languages, provider);
@@ -1663,53 +1722,58 @@ export class LanguagesAPI {
  * DiagnosticCollection for managing diagnostics
  */
 export class DiagnosticCollection {
-  private diagnostics = new Map<string, Diagnostic[]>();
+  private diagnostics = new Map<string, [Uri, Diagnostic[]]>();
+  private disposed = false;
 
   constructor(
-    private bridge: ExtensionHostBridge,
-    private name?: string
+    readonly name: string,
+    private changed: (uris: Uri[]) => void,
+    private release: () => void
   ) {}
 
-  set(uri: string | { path: string; fsPath: string }, diagnostics: Diagnostic[]): void {
-    const uriStr = typeof uri === 'string' ? uri : uri.fsPath;
-    this.diagnostics.set(uriStr, diagnostics);
-
-    this.bridge.send('updateDiagnostics', {
-      collection: this.name,
-      uri: uriStr,
-      diagnostics,
-    });
+  set(uri: string | Uri, diagnostics: Diagnostic[] | undefined): void;
+  set(entries: [Uri, Diagnostic[] | undefined][]): void;
+  set(input: string | Uri | [Uri, Diagnostic[] | undefined][], diagnostics?: Diagnostic[]): void {
+    if (this.disposed) return;
+    const entries: [Uri, Diagnostic[] | undefined][] = Array.isArray(input)
+      ? input : [[typeof input === 'string' ? Uri.file(input) : input, diagnostics]];
+    const changed = new Map<string, Uri>();
+    for (const [uri, items] of entries) {
+      const key = uri.fsPath;
+      const previous = changed.has(key) ? this.diagnostics.get(key)?.[1] : undefined;
+      if (items?.length) this.diagnostics.set(key, [uri, [...(previous ?? []), ...items]]);
+      else this.diagnostics.delete(key);
+      changed.set(key, uri);
+    }
+    this.changed([...changed.values()]);
   }
 
-  delete(uri: string | { path: string; fsPath: string }): void {
-    const uriStr = typeof uri === 'string' ? uri : uri.fsPath;
-    this.diagnostics.delete(uriStr);
-
-    this.bridge.send('clearDiagnostics', {
-      collection: this.name,
-      uri: uriStr,
-    });
+  delete(uri: string | Uri): void {
+    this.set(uri, undefined);
   }
 
   clear(): void {
+    const uris = [...this.diagnostics.values()].map(([uri]) => uri);
     this.diagnostics.clear();
-
-    this.bridge.send('clearAllDiagnostics', {
-      collection: this.name,
-    });
+    this.changed(uris);
   }
 
   forEach(
-    callback: (uri: string, diagnostics: Diagnostic[], collection: DiagnosticCollection) => void
+    callback: (uri: Uri, diagnostics: Diagnostic[], collection: DiagnosticCollection) => void,
+    thisArg?: unknown
   ): void {
-    this.diagnostics.forEach((diagnostics, uri) => {
-      callback(uri, diagnostics, this);
+    this.diagnostics.forEach(([uri, diagnostics]) => {
+      callback.call(thisArg, uri, diagnostics, this);
     });
+  }
+
+  [Symbol.iterator]() {
+    return this.diagnostics.values();
   }
 
   get(uri: string | { path: string; fsPath: string }): Diagnostic[] | undefined {
     const uriStr = typeof uri === 'string' ? uri : uri.fsPath;
-    return this.diagnostics.get(uriStr);
+    return this.diagnostics.get(uriStr)?.[1];
   }
 
   has(uri: string | { path: string; fsPath: string }): boolean {
@@ -1718,7 +1782,9 @@ export class DiagnosticCollection {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.release();
     this.clear();
-    this.diagnostics.clear();
   }
 }

@@ -1,10 +1,12 @@
 import {
-  preloadCriticalModules,
   restoreWorkspaceState,
   cacheWorkspaceState,
 } from '../preload';
 import { enableWindowPersistence } from '../window-persistence';
 import { WindowEventName } from '../contracts/events';
+import { get } from 'svelte/store';
+import { tick } from 'svelte';
+import { editorStore } from '../../stores/editor';
 
 type ComponentRef = any;
 
@@ -13,7 +15,6 @@ export interface AppShellState {
   panelVisible: boolean;
   commandPaletteVisible: boolean;
   quickOpenVisible: boolean;
-  symbolSearchVisible: boolean;
   metricsVisible: boolean;
   galleryVisible: boolean;
   settingsVisible: boolean;
@@ -22,7 +23,6 @@ export interface AppShellState {
   componentsLoaded: boolean;
   CommandPalette: ComponentRef | null;
   QuickOpen: ComponentRef | null;
-  SymbolSearch: ComponentRef | null;
   ResourceMetrics: ComponentRef | null;
   ExtensionGallery: ComponentRef | null;
   SettingsModal: ComponentRef | null;
@@ -33,7 +33,6 @@ type ShellStateSetter = (nextState: AppShellState) => void;
 type OverlayVisibilityKey =
   | 'commandPaletteVisible'
   | 'quickOpenVisible'
-  | 'symbolSearchVisible'
   | 'metricsVisible'
   | 'galleryVisible'
   | 'settingsVisible';
@@ -50,11 +49,10 @@ const MAX_PANEL_HEIGHT = 600;
 
 export function createDefaultAppShellState(): AppShellState {
   return {
-    sidebarVisible: true,
-    panelVisible: true,
+    sidebarVisible: false,
+    panelVisible: false,
     commandPaletteVisible: false,
     quickOpenVisible: false,
-    symbolSearchVisible: false,
     metricsVisible: false,
     galleryVisible: false,
     settingsVisible: false,
@@ -63,7 +61,6 @@ export function createDefaultAppShellState(): AppShellState {
     componentsLoaded: false,
     CommandPalette: null,
     QuickOpen: null,
-    SymbolSearch: null,
     ResourceMetrics: null,
     ExtensionGallery: null,
     SettingsModal: null,
@@ -74,10 +71,19 @@ export function createAppShellController({
   getState,
   setState,
 }: AppShellControllerOptions) {
-  let cacheInterval: number | null = null;
+  let cacheTimer: number | undefined;
 
   const updateState = (updater: (current: AppShellState) => AppShellState) => {
-    setState(updater(getState()));
+    const previous = getState();
+    const next = updater(previous);
+    setState(next);
+    if (
+      next.sidebarVisible !== previous.sidebarVisible || next.panelVisible !== previous.panelVisible ||
+      next.sidebarWidth !== previous.sidebarWidth || next.panelHeight !== previous.panelHeight
+    ) {
+      window.clearTimeout(cacheTimer);
+      cacheTimer = window.setTimeout(cacheCurrentWorkspaceState, 150);
+    }
   };
 
   const setOverlayVisibility = (key: OverlayVisibilityKey, visible: boolean) => {
@@ -135,6 +141,7 @@ export function createAppShellController({
 
   const cacheCurrentWorkspaceState = () => {
     const state = getState();
+    persistDimensions(state);
     cacheWorkspaceState({
       sidebarWidth: state.sidebarWidth,
       panelHeight: state.panelHeight,
@@ -143,64 +150,53 @@ export function createAppShellController({
     });
   };
 
-  async function ensureOverlayComponentsLoaded() {
-    if (getState().componentsLoaded) {
-      return;
-    }
+  const loaders = {
+    CommandPalette: () => import('../../components/CommandPalette.svelte'),
+    QuickOpen: () => import('../../components/QuickOpen.svelte'),
+    ResourceMetrics: () => import('../../components/ResourceMetrics.svelte'),
+    ExtensionGallery: () => import('../../components/ExtensionGallery.svelte'),
+    SettingsModal: () => import('../../components/SettingsModal.svelte'),
+  };
 
-    const [cp, qo, ss, rm, eg, sm] = await Promise.all([
-      import('../../components/CommandPalette.svelte'),
-      import('../../components/QuickOpen.svelte'),
-      import('../../components/SymbolSearch.svelte'),
-      import('../../components/ResourceMetrics.svelte'),
-      import('../../components/ExtensionGallery.svelte'),
-      import('../../components/SettingsModal.svelte'),
-    ]);
-
-    updateState((state) => ({
-      ...state,
-      CommandPalette: cp.default,
-      QuickOpen: qo.default,
-      SymbolSearch: ss.default,
-      ResourceMetrics: rm.default,
-      ExtensionGallery: eg.default,
-      SettingsModal: sm.default,
-      componentsLoaded: true,
-    }));
+  async function loadOverlay(key: keyof typeof loaders) {
+    if (getState()[key]) return;
+    const component = await loaders[key]();
+    updateState((state) => ({ ...state, [key]: component.default, componentsLoaded: true }));
   }
 
   async function showCommandPalette() {
-    await ensureOverlayComponentsLoaded();
+    void loadOverlay('CommandPalette');
     updateState((state) => ({
       ...state,
       commandPaletteVisible: true,
       quickOpenVisible: false,
-      symbolSearchVisible: false,
     }));
   }
 
   async function showQuickOpen() {
-    await ensureOverlayComponentsLoaded();
+    void loadOverlay('QuickOpen');
     updateState((state) => ({
       ...state,
       quickOpenVisible: true,
       commandPaletteVisible: false,
-      symbolSearchVisible: false,
     }));
   }
 
   async function showSymbolSearch() {
-    await ensureOverlayComponentsLoaded();
     updateState((state) => ({
       ...state,
-      symbolSearchVisible: true,
       commandPaletteVisible: false,
       quickOpenVisible: false,
     }));
+    await tick();
+    const editor = get(editorStore).monacoInstance;
+    if (!editor?.getModel()) return;
+    editor.focus();
+    await editor.getAction('editor.action.quickOutline')?.run();
   }
 
   async function toggleMetrics() {
-    await ensureOverlayComponentsLoaded();
+    void loadOverlay('ResourceMetrics');
     updateState((state) => ({
       ...state,
       metricsVisible: !state.metricsVisible,
@@ -208,12 +204,12 @@ export function createAppShellController({
   }
 
   async function openExtensions() {
-    await ensureOverlayComponentsLoaded();
+    void loadOverlay('ExtensionGallery');
     setOverlayVisibility('galleryVisible', true);
   }
 
   async function openSettings() {
-    await ensureOverlayComponentsLoaded();
+    void loadOverlay('SettingsModal');
     setOverlayVisibility('settingsVisible', true);
   }
 
@@ -249,7 +245,6 @@ export function createAppShellController({
         ...state,
         sidebarWidth: clampSidebarWidth(state.sidebarWidth + delta),
       };
-      persistDimensions(nextState);
       return nextState;
     });
   }
@@ -260,7 +255,6 @@ export function createAppShellController({
         ...state,
         panelHeight: clampPanelHeight(state.panelHeight - delta),
       };
-      persistDimensions(nextState);
       return nextState;
     });
   }
@@ -285,13 +279,7 @@ export function createAppShellController({
     loadPersistedDimensions();
     applyCachedWorkspaceState();
 
-    window.setTimeout(() => {
-      void ensureOverlayComponentsLoaded();
-    }, 50);
-
-    preloadCriticalModules();
-
-    cacheInterval = window.setInterval(cacheCurrentWorkspaceState, 5000);
+    window.addEventListener('pagehide', cacheCurrentWorkspaceState);
   }
 
   function destroy() {
@@ -307,10 +295,9 @@ export function createAppShellController({
     window.removeEventListener(WindowEventName.focusSearch, revealSidebar);
     window.removeEventListener(WindowEventName.focusGit, revealSidebar);
 
-    if (cacheInterval) {
-      window.clearInterval(cacheInterval);
-      cacheInterval = null;
-    }
+    window.removeEventListener('pagehide', cacheCurrentWorkspaceState);
+    window.clearTimeout(cacheTimer);
+    cacheCurrentWorkspaceState();
   }
 
   return {

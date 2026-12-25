@@ -3,6 +3,11 @@
   import { invoke } from '@tauri-apps/api/core';
   import { debugSession } from '../lib/stores';
   import type { DebugSession } from '../lib/types';
+  import { editorStore, isDocumentDirty } from '../stores/editor';
+  import { workspaceStore } from '../stores/workspace';
+  import { debugStore } from '../stores/debug';
+  import { showAlertPrompt, showConfirmPrompt } from '../stores/windowPrompt';
+  import { handleDebugEvent, launching, logDebug } from '../lib/debug-session';
 
   let sessionId: string | null = null;
   let currentState: 'Stopped' | 'Running' | 'Paused' | 'Terminated' = 'Stopped';
@@ -18,29 +23,40 @@
 
   async function startDebug() {
     if (!sessionId) {
-      // Create new session
+      const path = $editorStore.activeTabId;
+      const file = path && $editorStore.openFiles.get(path);
+      const root = $workspaceStore.rootPath;
+      if (!file || !root || !/\.(py|[cm]?js)$/i.test(file.path) || isDocumentDirty(file.state)) {
+        return showAlertPrompt('Open a saved Python or JavaScript file in a workspace to debug it.');
+      }
+      const adapterType = /\.py$/i.test(file.path) ? 'python' : 'node';
+      const confirmed = await showConfirmPrompt(`Run ${file.path} with the debugger? Only run trusted code.`, {confirmLabel: 'Start Debugging'});
+      if (!confirmed || $launching || $debugSession || root !== $workspaceStore.rootPath || file.path !== $editorStore.activeTabId) return;
+      launching.set(true);
+      let created: string | undefined;
       try {
         const id = await invoke<string>('create_debug_session', {
-          name: 'Debug Session',
-          adapterType: 'node',
+          name: file.path,
+          adapterType,
         });
-        sessionId = id;
-
+        created = id;
+        debugSession.set({ id, name: file.path, adapter_type: adapterType, state: 'Running' });
+        debugStore.setActiveSession(id);
         await invoke('start_debugging', {
           sessionId: id,
-          config: {
-            type: 'node',
-            request: 'launch',
-            name: 'Debug',
-            program: '${workspaceFolder}/index.js',
-          },
+          config: { program: file.path, cwd: root },
+          breakpoints: Object.fromEntries([...$debugStore.breakpoints].map(([path, points]) =>
+            [path, points.filter(point => point.enabled).map(({line, condition}) => ({line, condition}))])),
         });
-
-        const session = await invoke<DebugSession>('get_debug_session', { sessionId: id });
-        debugSession.set(session);
-        console.log('[Debug] Started session:', id);
       } catch (error) {
-        console.error('[Debug] Failed to start:', error);
+        if (created) {
+          await handleDebugEvent(created, { event: 'terminated' });
+          void invoke('stop_debugging', { sessionId: created }).catch(() => {});
+        }
+        logDebug(`Error: ${error}`);
+        await showAlertPrompt(`Debug launch failed: ${error}`, {level: 'error'});
+      } finally {
+        launching.set(false);
       }
     } else {
       // Continue existing session
@@ -70,9 +86,9 @@
   async function stopDebug() {
     if (!sessionId) return;
     try {
-      await invoke('stop_debugging', { sessionId });
-      debugSession.set(null);
-      sessionId = null;
+      const id = sessionId;
+      await invoke('stop_debugging', { sessionId: id });
+      await handleDebugEvent(id, {event: 'terminated'});
       console.log('[Debug] Stopped');
     } catch (error) {
       console.error('[Debug] Failed to stop:', error);
@@ -121,7 +137,7 @@
     <button
       class="btn"
       class:active={canContinue}
-      disabled={!canStart && !canContinue}
+      disabled={$launching || (!canStart && !canContinue)}
       on:click={startDebug}
       title={canContinue ? 'Continue (F5)' : 'Start Debugging (F5)'}
     >

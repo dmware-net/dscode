@@ -35,48 +35,43 @@
   let allCommands: Command[] = [];
   let commandContext: CommandContext = getCommandContext();
   let wasVisible = false;
+  let generation = 0;
+  let disposed = false;
 
   // Load commands from the command registry
   async function loadCommands(context: CommandContext = commandContext) {
+    const id = ++generation;
     try {
-      const commandInfos = await registryCommands.getAllCommands<CommandInfo>();
-      const availableCommands = commandInfos.filter((cmdInfo) =>
-        evaluateWhenClause(cmdInfo.when, context)
-      );
+      const [commandInfos] = await Promise.all([registryCommands.getAllCommands<CommandInfo>(), keybindingManager.ready]);
+      if (id !== generation || disposed) return;
+      const availableCommands = commandInfos.filter(cmd =>
+        cmd.label?.trim() && cmd.label !== cmd.id && !/^%[^%]+%$/.test(cmd.label.trim()) &&
+        evaluateWhenClause(cmd.when, context)
+      ).sort((a, b) => a.label.localeCompare(b.label));
 
-      // Map commands and fetch keybindings
-      allCommands = await Promise.all(
-        availableCommands.map(async (cmdInfo) => {
-          const keybinding = await keybindingManager.getKeybindingForCommand(cmdInfo.id);
-
-          return {
-            id: cmdInfo.id,
-            label: cmdInfo.label,
-            category: cmdInfo.category,
-            keybinding: keybinding || undefined,
-            action: async () => {
-              await dispatchCommand(cmdInfo.id);
-            },
-          };
-        })
-      );
-
-      updateFilteredCommands();
+      allCommands = availableCommands.map(cmd => ({
+        id: cmd.id, label: cmd.label,
+        category: cmd.category && !cmd.label.startsWith(`${cmd.category}:`) &&
+          !/^%[^%]+%$/.test(cmd.category) ? cmd.category : undefined,
+        keybinding: keybindingManager.getKeybindingForCommand(cmd.id) ?? cmd.keybinding,
+        action: async () => { await dispatchCommand(cmd.id); },
+      }));
     } catch (error) {
+      if (id !== generation || disposed) return;
       console.error('[CommandPalette] Failed to load commands:', error);
       allCommands = [];
     }
   }
 
-  function updateFilteredCommands() {
-    if (searchQuery.trim() === '') {
-      filteredCommands = allCommands;
+  function updateFilteredCommands(queryText: string, commands: Command[]) {
+    if (queryText.trim() === '') {
+      filteredCommands = commands;
     } else {
-      const query = searchQuery.toLowerCase();
-      filteredCommands = allCommands
+      const query = queryText.trim().toLowerCase();
+      filteredCommands = commands
         .filter(
-          (cmd) =>
-            cmd.label.toLowerCase().includes(query) || cmd.category?.toLowerCase().includes(query)
+            (cmd) => `${cmd.category ?? ''} ${cmd.label}`.toLowerCase().includes(query) ||
+              cmd.id.toLowerCase().includes(query)
         )
         .sort((a, b) => {
           // Prioritize exact matches
@@ -93,11 +88,10 @@
   }
 
   // Watch for search query changes
-  $: {
-    updateFilteredCommands();
-  }
+  $: updateFilteredCommands(searchQuery, allCommands);
 
   $: if (visible && !wasVisible) {
+    searchQuery = '';
     commandContext = getCommandContext();
     wasVisible = true;
   }
@@ -155,18 +149,19 @@
   onMount(async () => {
     window.addEventListener('keydown', handleKeydown);
 
-    await loadCommands();
-
     commandRegisteredUnlisten = await listen('command-registered', () => {
-      loadCommands();
+      if (visible) loadCommands();
     });
+    if (disposed) return commandRegisteredUnlisten();
 
     commandUnregisteredUnlisten = await listen('command-unregistered', () => {
-      loadCommands();
+      if (visible) loadCommands();
     });
+    if (disposed) commandUnregisteredUnlisten();
   });
 
   onDestroy(() => {
+    disposed = true;
     window.removeEventListener('keydown', handleKeydown);
 
     if (commandRegisteredUnlisten) {

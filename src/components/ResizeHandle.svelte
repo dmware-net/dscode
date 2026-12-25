@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { createEventDispatcher } from 'svelte';
+  import { createEventDispatcher, onDestroy } from 'svelte';
 
   export let direction: 'horizontal' | 'vertical' = 'horizontal';
 
   const dispatch = createEventDispatcher();
+  onDestroy(handleMouseUp);
 
   let isResizing = false;
   let startPos = 0;

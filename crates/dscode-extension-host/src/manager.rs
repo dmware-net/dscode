@@ -228,6 +228,11 @@ impl ExtensionHostManager {
         }
 
         let mut cmd = Command::new(&node_binary);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
         cmd.arg(extension_host_path);
 
         cmd.env("DSCODE_IPC_URL", outgoing_socket);

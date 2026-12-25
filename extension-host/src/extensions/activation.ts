@@ -214,6 +214,7 @@ export class ActivationEventManager {
   async triggerOnLanguage(languageId: string): Promise<void> {
     console.log(`[Activation] Triggering onLanguage:${languageId}`);
     await this.triggerEvent({ type: 'onLanguage', argument: languageId });
+    await this.triggerEvent({ type: 'onLanguage' });
   }
 
   /**

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "DSCode",
-  "version": "0.3.0",
+  "version": "0.3.3",
   "identifier": "com.dscode.devtool",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -27,11 +27,11 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": [
-      "../bin/allowed-hashes.json",
-      "../extension-host/dist/**/*",
-      "../extension-host/package.json"
-    ],
+    "resources": {
+      "../bin/allowed-hashes.json": "allowed-hashes.json",
+      "../extension-host/dist/": "extension-host/dist/",
+      "../extension-host/package.json": "extension-host/package.json"
+    },
     "externalBin": [
       "../bin/node"
     ],
@@ -39,6 +39,13 @@
       "minimumSystemVersion": "11.0"
     },
     "windows": {
+      "allowDowngrades": false,
+      "wix": {
+        "upgradeCode": "62fbe0e0-908a-5c93-8758-fdbabfdac9e6"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      },
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
       }
@@ -54,11 +61,12 @@
         "minHeight": 600,
         "resizable": true,
         "fullscreen": false,
-        "backgroundColor": "#1e1e1e"
+        "backgroundColor": "#101218"
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: data: https://asset.localhost; font-src 'self' data:; connect-src 'self' ipc: https://ipc.localhost ws://localhost:1420; worker-src 'self' blob:",
+      "dangerousDisableAssetCspModification": ["style-src"],
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: data: https://asset.localhost https://*.gallerycdn.vsassets.io; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost ws://localhost:1420; worker-src 'self' blob:",
       "capabilities": [
         {
           "identifier": "main-capability",

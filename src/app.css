@@ -5,24 +5,24 @@
   --modal-border: var(--color-border);
 
   /* Layout constants */
-  --status-bar-height: 22px;
-  --activity-bar-width: 48px;
+  --status-bar-height: 26px;
+  --activity-bar-width: 52px;
   --panel-header-height: 35px;
-  --editor-tab-height: 35px;
+  --editor-tab-height: 39px;
 }
 
 /* Dark Theme (Default) */
 :root,
 .theme-dark {
-  /* VS Code Dark+ theme colors */
-  --color-bg: #1e1e1e;
-  --color-bg-secondary: #252526;
-  --color-bg-tertiary: #2d2d30;
-  --color-border: #3e3e42;
-  --color-text: #cccccc;
-  --color-text-secondary: #969696;
-  --color-accent: #007acc;
-  --color-accent-hover: #005a9e;
+  --color-bg: #101218;
+  --color-bg-secondary: #151820;
+  --color-bg-tertiary: #212632;
+  --color-border: #282d39;
+  --color-text: #e0e4ef;
+  --color-text-secondary: #9ba6bb;
+  --color-accent: #6874ee;
+  --color-accent-hover: #545fcb;
+  --highlight: #a4adff;
 
   /* Aliases for consistent naming */
   --border-color: var(--color-border);
@@ -36,14 +36,14 @@
   --accent-color: var(--color-accent);
 
   /* Activity bar */
-  --activity-bar-bg: #333333;
-  --activity-bar-item-hover: #2a2d2e;
+  --activity-bar-bg: #11141b;
+  --activity-bar-item-hover: #202431;
 
   /* Editor */
-  --editor-bg: #1e1e1e;
-  --editor-fg: #d4d4d4;
-  --editor-selection: #264f78;
-  --editor-line-number: #858585;
+  --editor-bg: #101218;
+  --editor-fg: #dce2ee;
+  --editor-selection: #343e67;
+  --editor-line-number: #727f97;
 
   /* Semantic colors */
   --color-error: #f48771;
@@ -84,8 +84,8 @@
   --color-debug-variable: #ce9178;
 
   /* Terminal defaults */
-  --terminal-bg-dark: #1e1e1e;
-  --terminal-fg-dark: #cccccc;
+  --terminal-bg-dark: #101218;
+  --terminal-fg-dark: #dce2ee;
   --terminal-cursor-dark: #cccccc;
   --terminal-selection-dark: #264f78;
   --terminal-bg-light: #ffffff;
@@ -323,6 +323,7 @@
 }
 
 body {
+  font-size: 13px;
   font-family:
     -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, 'Open Sans',
     'Helvetica Neue', sans-serif;
@@ -330,6 +331,18 @@ body {
   color: var(--color-text);
   overflow: hidden;
   height: 100vh;
+}
+
+.app {
+  color: var(--color-text);
+  font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+}
+
+.app:not(.theme-dark) { --highlight: var(--color-accent); }
+.app :where(button, input, select, textarea) { font: inherit; }
+.app :where(button, [role="tab"]):focus-visible {
+  outline: 2px solid var(--highlight);
+  outline-offset: -2px;
 }
 
 #app {

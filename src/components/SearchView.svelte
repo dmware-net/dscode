@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { workspaceStore } from '../stores/workspace';
+  import { openDocument } from '../lib/open-document';
   import { editorStore } from '../stores/editor';
   import { showAlertPrompt, showConfirmPrompt } from '../stores/windowPrompt';
 
@@ -24,10 +25,13 @@
   let includePattern = '';
   let excludePattern = '';
   let searchTimeout: number | null = null;
+  let requestId = 0;
+  let searchError = '';
   let showReplace = false;
   let selectedFiles = new Set<string>();
 
   $: groupedResults = groupResultsByFile(searchResults);
+  $: debouncedSearch([searchQuery, caseSensitive, useRegex, wholeWord, includePattern, excludePattern, $workspaceStore.rootPath]);
 
   function groupResultsByFile(results: SearchResult[]): Map<string, SearchResult[]> {
     const map = new Map<string, SearchResult[]>();
@@ -41,6 +45,7 @@
   }
 
   async function search() {
+    const id = ++requestId;
     const rootPath = $workspaceStore.rootPath;
     if (!rootPath || !searchQuery.trim()) {
       searchResults = [];
@@ -54,6 +59,7 @@
     }
 
     searching = true;
+    searchError = '';
     try {
       const results = await invoke<SearchResult[]>('search_in_files', {
         rootPath,
@@ -68,31 +74,34 @@
         },
       });
 
-      searchResults = results;
+      if (id === requestId && rootPath === $workspaceStore.rootPath) searchResults = results;
     } catch (error) {
+      if (id !== requestId) return;
       console.error('[Search] Error:', error);
+      searchError = String(error);
       searchResults = [];
     } finally {
-      searching = false;
+      if (id === requestId) searching = false;
     }
   }
 
-  function debouncedSearch() {
+  function debouncedSearch(_inputs: unknown[]) {
+    requestId++;
+    searching = false;
+    searchError = '';
+    searchResults = [];
     // Clear existing timeout
     if (searchTimeout) {
       clearTimeout(searchTimeout);
     }
 
     // Don't search if query is empty
-    if (!searchQuery.trim()) {
-      searchResults = [];
-      return;
-    }
+    if (!searchQuery.trim() || !$workspaceStore.rootPath) return;
 
-    // Set new timeout
+    searching = true;
     searchTimeout = window.setTimeout(() => {
       search();
-    }, 300); // Wait 300ms after user stops typing
+    }, 200);
   }
 
   function handleKeyDown(e: KeyboardEvent) {
@@ -103,24 +112,19 @@
 
   async function openResult(result: SearchResult) {
     try {
-      const fullPath = `${$workspaceStore.rootPath}/${result.path}`;
-      const content = await invoke<string>('read_file', { path: fullPath });
-      const language = await invoke<string>('get_file_language', { path: fullPath });
-
-      // Open the file
-      editorStore.openFile(fullPath, content, language);
-
-      // Navigate to the specific line and column
-      // Add a small delay to ensure editor is ready
-      setTimeout(() => {
-        editorStore.navigateToLine(result.line, result.column);
-      }, 100);
+      const root = $workspaceStore.rootPath;
+      if (!root) return;
+      const separator = root.includes('\\') ? '\\' : '/';
+      await openDocument(root.replace(/[\\/]$/, '') + separator + result.path, result);
     } catch (error) {
       console.error('[Search] Failed to open file:', error);
     }
   }
 
   function clearSearch() {
+    requestId++;
+    searching = false;
+    if (searchTimeout) clearTimeout(searchTimeout);
     searchQuery = '';
     searchResults = [];
     selectedFiles.clear();
@@ -129,18 +133,23 @@
   async function replaceAll() {
     const rootPath = $workspaceStore.rootPath;
     if (!rootPath || !searchQuery.trim()) return;
+    const id = requestId;
 
     const confirmed = await showConfirmPrompt(
       `Replace all occurrences of "${searchQuery}" with "${replaceText}"?`,
       { level: 'warning', confirmLabel: 'Replace All', cancelLabel: 'Cancel' }
     );
-    if (!confirmed) return;
+    if (!confirmed || id !== requestId) return;
+    const root = rootPath.replace(/\\/g, '/').replace(/\/?$/, '/');
+    if ($editorStore.tabs.some((tab) => tab.isDirty && tab.path.replace(/\\/g, '/').startsWith(root))) {
+      await showAlertPrompt('Save your workspace changes before replacing across files.', { level: 'warning' });
+      return;
+    }
 
     replacing = true;
     try {
       const filesModified = await invoke<number>('replace_in_files', {
         rootPath,
-        searchQuery,
         replaceText,
         options: {
           query: searchQuery,
@@ -184,6 +193,7 @@
   }
 
   onDestroy(() => {
+    requestId++;
     if (searchTimeout) {
       clearTimeout(searchTimeout);
     }
@@ -212,7 +222,6 @@
       <input
         type="text"
         bind:value={searchQuery}
-        on:input={debouncedSearch}
         on:keydown={handleKeyDown}
         placeholder="Search in files..."
         class="search-input"
@@ -302,6 +311,8 @@
       <div class="searching-state">
         <p>Searching...</p>
       </div>
+    {:else if searchError}
+      <div class="no-results" role="alert">{searchError}</div>
     {:else if searchResults.length > 0}
       <div class="results-summary">
         {searchResults.length} result{searchResults.length !== 1 ? 's' : ''} in {groupedResults.size}

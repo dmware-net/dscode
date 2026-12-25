@@ -8,57 +8,67 @@
   import { editorStore } from '../stores/editor';
   import { workspaceStore } from '../stores/workspace';
   import { invoke } from '@tauri-apps/api/core';
-  import { Plus, X } from 'lucide-svelte';
+  import { Plus, X, ChevronUp, ChevronDown, TriangleAlert, List, Bug, TerminalSquare, FlaskConical, History } from 'lucide-svelte';
   import { outputChannelReveal } from '../stores/outputChannels';
   import { WindowEventName, dispatchWindowEvent } from '../lib/contracts/events';
   import { problemCountsStore } from '../stores/problems';
+  import { projectTests } from '../lib/project-tests';
+  import { showConfirmPrompt, showAlertPrompt } from '../stores/windowPrompt';
 
   let activePanel = 'terminal';
+  export let visible = true;
+  export let maximized = false;
 
   $: problemCounts = $problemCountsStore;
+  $: tests = projectTests($workspaceStore.fileTree.filter(node => node.node_type === 'file').map(node => node.name));
 
   const panels = [
-    { id: 'problems', label: 'Problems', icon: '⚠️' },
-    { id: 'output', label: 'Output', icon: '📤' },
-    { id: 'debug', label: 'Debug Console', icon: '🐛' },
-    { id: 'terminal', label: 'Terminal', icon: '💻' },
-    { id: 'git-history', label: 'Git History', icon: '📜' },
+    { id: 'problems', label: 'Problems', icon: TriangleAlert },
+    { id: 'output', label: 'Output', icon: List },
+    { id: 'debug', label: 'Debug Console', icon: Bug },
+    { id: 'terminal', label: 'Terminal', icon: TerminalSquare },
+    { id: 'tests', label: 'Tests', icon: FlaskConical },
+    { id: 'git-history', label: 'Git History', icon: History },
   ];
 
   interface TerminalTab {
     id: string;
     name: string;
+    command?: string;
   }
 
   let terminals: TerminalTab[] = [];
   let activeTerminalId: string | null = null;
 
-  async function createNewTerminal() {
+  async function runTests(command: string) {
+    const root = $workspaceStore.rootPath;
+    if (!root || !tests.includes(command)) return;
+    const confirmed = await showConfirmPrompt(`Run "${command}" in ${root}? Only run tests in projects you trust.`, { confirmLabel: 'Run Tests' });
+    if (confirmed && root === $workspaceStore.rootPath) await createNewTerminal(command);
+  }
+
+  async function createNewTerminal(command?: string) {
     try {
+      const name = command ?? `Terminal ${terminals.length + 1}`;
       const terminalId = await invoke<string>('create_terminal', {
-        name: `Terminal ${terminals.length + 1}`,
+        name,
         shell: null,
         cwd: $workspaceStore.rootPath || null,
       });
 
-      terminals = [...terminals, { id: terminalId, name: `Terminal ${terminals.length + 1}` }];
+      terminals = [...terminals, { id: terminalId, name, command }];
       activeTerminalId = terminalId;
       activePanel = 'terminal';
     } catch (error) {
-      console.error('Failed to create terminal:', error);
+      await showAlertPrompt(`Failed to create terminal: ${error}`, { level: 'error' });
     }
   }
 
   function closeTerminal(terminalId: string) {
-    invoke('close_terminal', { terminalId }).catch(() => {});
     terminals = terminals.filter((t) => t.id !== terminalId);
     if (activeTerminalId === terminalId) {
       activeTerminalId = terminals.length > 0 ? terminals[0].id : null;
     }
-  }
-
-  function maximizePanel() {
-    dispatchWindowEvent(WindowEventName.togglePanel);
   }
 
   function closePanel() {
@@ -83,7 +93,7 @@
         class:active={activePanel === panel.id}
         on:click={() => (activePanel = panel.id)}
       >
-        <span class="panel-icon">{panel.icon}</span>
+        <svelte:component this={panel.icon} size={14} strokeWidth={1.7} />
         <span class="panel-label">{panel.label}</span>
         {#if panel.id === 'problems' && (problemCounts.errors > 0 || problemCounts.warnings > 0)}
           <span class="problem-badge">
@@ -99,14 +109,23 @@
     {/each}
 
     <div class="panel-actions">
-      <button class="panel-action" title="Maximize Panel" on:click={maximizePanel}
-        >&#11014;&#65039;</button
-      >
+      <button class="panel-action" title={maximized ? 'Restore Panel' : 'Maximize Panel'} on:click={() => (maximized = !maximized)}>
+        {#if maximized}<ChevronDown size={16} />{:else}<ChevronUp size={16} />{/if}
+      </button>
       <button class="panel-action" title="Close Panel" on:click={closePanel}>&times;</button>
     </div>
   </div>
 
   <div class="panel-content">
+    {#if activePanel === 'tests'}
+      <div class="test-list">
+        {#each tests as command}
+          <button on:click={() => runTests(command)}>▶ Run {command}</button>
+        {:else}
+          <p>Open a folder with a Node.js, Rust, Go or Python project to run tests.</p>
+        {/each}
+      </div>
+    {/if}
     <div class="panel-view" class:hidden={activePanel !== 'problems'}>
       <ProblemsPanel visible={activePanel === 'problems'} editor={$editorStore.monacoInstance} />
     </div>
@@ -144,7 +163,7 @@
                 </button>
               </div>
             {/each}
-            <button class="terminal-tab-new" on:click={createNewTerminal} title="New Terminal">
+            <button class="terminal-tab-new" on:click={() => createNewTerminal()} title="New Terminal">
               <Plus size={14} />
             </button>
           </div>
@@ -155,7 +174,8 @@
             <div class="terminal-instance" class:hidden={activeTerminalId !== terminal.id}>
               <Terminal
                 terminalId={terminal.id}
-                visible={activePanel === 'terminal' && activeTerminalId === terminal.id}
+                initialCommand={terminal.command}
+                visible={visible && activePanel === 'terminal' && activeTerminalId === terminal.id}
                 onClose={() => closeTerminal(terminal.id)}
               />
             </div>
@@ -164,7 +184,7 @@
           {#if terminals.length === 0}
             <div class="empty-state">
               <p>No terminals open</p>
-              <button on:click={createNewTerminal}>Create Terminal</button>
+              <button on:click={() => createNewTerminal()}>Create Terminal</button>
             </div>
           {/if}
         </div>
@@ -174,6 +194,23 @@
 </div>
 
 <style>
+  .test-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 14px;
+    overflow: auto;
+  }
+
+  .test-list button {
+    background: var(--color-accent);
+    color: var(--color-text-on-accent);
+    padding: 6px 12px;
+    border: 0;
+    border-radius: 3px;
+    cursor: pointer;
+  }
+
   .panel-area {
     display: flex;
     flex-direction: column;
@@ -184,6 +221,9 @@
   }
 
   .panel-tabs {
+    overflow-x: auto;
+    white-space: nowrap;
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     height: 35px;
@@ -211,10 +251,6 @@
   .panel-tab.active {
     color: var(--color-text);
     border-bottom-color: var(--color-accent);
-  }
-
-  .panel-icon {
-    font-size: 14px;
   }
 
   .problem-badge {

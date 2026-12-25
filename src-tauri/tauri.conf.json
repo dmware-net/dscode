@@ -65,7 +65,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: data: https://asset.localhost https://*.gallerycdn.vsassets.io; font-src 'self' data:; connect-src 'self' ipc: https://ipc.localhost ws://localhost:1420; worker-src 'self' blob:",
+      "dangerousDisableAssetCspModification": ["style-src"],
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: data: https://asset.localhost https://*.gallerycdn.vsassets.io; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost ws://localhost:1420; worker-src 'self' blob:",
       "capabilities": [
         {
           "identifier": "main-capability",

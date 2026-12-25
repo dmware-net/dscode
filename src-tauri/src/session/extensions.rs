@@ -357,27 +357,6 @@ impl SessionManager {
         })
     }
 
-    pub(super) async fn load_auto_start_extensions(&self) -> Result<(), String> {
-        let state = self.state.read().await;
-        let extensions: Vec<_> =
-            state.installed_extensions.iter().filter(|ext| ext.enabled).cloned().collect();
-        drop(state);
-
-        for ext_info in extensions {
-            if ext_info.active || ext_info.activation_events.iter().all(|event| {
-                event == "*" || event == "onStartupFinished" || event == "onLanguage"
-                    || event.starts_with("onLanguage:") || event.starts_with("onCommand:")
-            }) {
-                continue;
-            }
-            if let Err(e) = self.load_extension_internal(&ext_info.id).await {
-                warn!("Failed to load extension {}: {}", ext_info.id, e);
-            }
-        }
-
-        Ok(())
-    }
-
     /// Loads (activates) an extension by sending an IPC request to the extension host.
     ///
     /// STATE CONSISTENCY across layers:
@@ -400,7 +379,7 @@ impl SessionManager {
     ///     5. Frontend: never notified -- shows extension as inactive
     ///     INCONSISTENCY: Extension host thinks it's active, backend/frontend think inactive.
     ///     Recovery: On next extension host restart, all extensions re-register,
-    ///     and the scan_extensions() + load_auto_start_extensions() flow re-syncs.
+    ///     and the extension host replays startup activation events.
     ///
     ///   Failure path (mark_extension_active fails -- shouldn't happen but theoretically):
     ///     1. IPC succeeds -- extension host has activated
@@ -1085,7 +1064,6 @@ fn install_vsix(vsix_path: String, extensions_root: PathBuf) -> Result<Installed
                 ));
             }
         }
-
     }
 
     fs::create_dir_all(&extensions_root).map_err(|e| e.to_string())?;

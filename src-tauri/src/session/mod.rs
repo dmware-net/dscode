@@ -590,11 +590,6 @@ impl SessionManager {
             }
         }
 
-        if let Err(e) = self.load_auto_start_extensions().await {
-            let _ = self.transition_lifecycle(SessionLifecycle::Error).await;
-            return Err(e);
-        }
-
         self.transition_lifecycle(SessionLifecycle::Ready).await?;
 
         let state = self.get_state().await;

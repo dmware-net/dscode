@@ -241,6 +241,22 @@ impl CommandRegistry {
         for cmd in builtins {
             commands.insert(cmd.id.clone(), cmd);
         }
+        for (action, title) in [
+            ("ask", "Ask about Selection"),
+            ("plan", "Plan a Change to Selection"),
+            ("edit", "Edit Selection"),
+            ("tests", "Generate Tests for Selection"),
+        ] {
+            let id = format!("dscode.clowd.{action}");
+            commands.insert(id.clone(), CommandInfo {
+                id,
+                label: format!("Clowd: {title}"),
+                category: Some("Clowd".into()),
+                owner: "__builtin__".into(),
+                keybinding: (action == "edit").then(|| "Ctrl+I".into()),
+                when: Some("editorHasSelection".into()),
+            });
+        }
     }
 
     /// Register a command from an extension

@@ -13,7 +13,13 @@
 
 Open **Clowd** in the toolbar or press **Ctrl+Shift+I** (**Cmd+Shift+I** on macOS). Choose [Get Clowd](https://github.com/local-llm-net/clowd/releases/latest) to download the optional companion. In Clowd, load a chat model under **Models**, then choose **Coding → API Server → Start Server**. Return to DSCode and select **Reconnect**.
 
-DSCode checks `127.0.0.1:11435/health` and uses the model loaded in Clowd. If API authentication is enabled, set `CLOWD_API_KEY` in DSCode's environment before starting the editor. Only attach code you want to share: **Selection** captures the highlighted text, and **Edit** lets you review a diff before applying an undoable change. Each prompt includes up to four previous exchanges with their selections. Hiding the panel keeps the conversation in memory; **New chat** clears it.
+Start on the welcome screen or right-click selected code in either editor pane. **Ask** answers questions, **Plan** proposes steps, and **Edit** drafts a replacement. Press **Ctrl+I** (**Cmd+I** on macOS) on a selection to draft an edit directly. From a plan, choose **Draft edit**, check the attached code, adjust the prompt, then send it. **Review edit** opens a diff. Applying the change creates one undo step.
+
+Expand **Plan** above the conversation to track numbered steps. Check off steps yourself or use the pencil to draft a change for one step. Checkmarks are manual and do not run commands or tests. A new plan replaces the checklist.
+
+Use **Selection** or **File** to attach up to 12,000 characters from the active editor, including unsaved changes. Expand the attachment to check it before sending. Each request includes up to four prior exchanges with their attachments, within a 64 KiB message budget. Hiding the panel keeps the conversation in memory; **New chat** clears it.
+
+DSCode checks `127.0.0.1:11435/health` and uses the model loaded in Clowd. If API authentication is enabled, set `CLOWD_API_KEY` in DSCode's environment before starting the editor.
 
 **Ecosystem**
 

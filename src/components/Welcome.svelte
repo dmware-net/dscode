@@ -1,17 +1,21 @@
 <script lang="ts">
-  import { ArrowUpRight, Blocks, FolderOpen, Search, SquareTerminal, SlidersHorizontal, Sparkles } from 'lucide-svelte';
+  import { ArrowUpRight, Blocks, FolderOpen, Search, SquareTerminal, SlidersHorizontal, Sparkles, ListChecks, MessageSquare } from 'lucide-svelte';
+  import { openDraft, type Mode } from '../lib/clowd';
   import { workspaceStore } from '../stores/workspace';
   import { handleOpenFolderDialog } from '../stores/session';
   import { executeCommand } from '../lib/command-dispatcher';
 
   const modifier = navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl';
   const actions = [
-    {title: 'Clowd · Local AI', icon: Sparkles, keys: [modifier, 'Shift', 'I'], command: 'dscode.clowd'},
     {title: 'Command Palette', icon: SquareTerminal, keys: [modifier, 'Shift', 'P'], command: 'workbench.action.showCommands'},
     {title: 'Browse Extensions', icon: Blocks, keys: [modifier, 'Shift', 'X'], command: 'workbench.view.extensions'},
     {title: 'Settings', icon: SlidersHorizontal, keys: [modifier, ','], command: 'workbench.action.openSettings'},
   ];
   $: folder = $workspaceStore.rootPath?.split(/[\\/]/).filter(Boolean).pop();
+  let idea = '';
+  function start(mode: Mode) {
+    openDraft(mode, idea.trim());
+  }
 </script>
 
 <section aria-label="Start">
@@ -31,6 +35,22 @@
   </svg>
   <div class="start">
     <h1><img src="/dscode.svg" width="59" height="59" alt="" />DSCode</h1>
+    <div class="idea">
+      <div class="heading"><Sparkles size={16} /> Clowd <small>Local AI</small>
+        <button title="Open Clowd" on:click={() => executeCommand('dscode.clowd')}><kbd>{modifier}</kbd><kbd>Shift</kbd><kbd>I</kbd></button>
+      </div>
+      <textarea bind:value={idea} rows="2" maxlength="6000" aria-label="Draft a task for Clowd" placeholder="What would you like to build?"
+        on:keydown={event => {
+          if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+            event.preventDefault();
+            start('Ask');
+          }
+        }}></textarea>
+      <div class="choices">
+        <button on:click={() => start('Ask')}><MessageSquare size={14} />Ask Clowd</button>
+        <button on:click={() => start('Plan')}><ListChecks size={14} />Plan a change</button>
+      </div>
+    </div>
     {#if folder}
       <button class="primary" on:click={() => executeCommand('workbench.action.quickOpen')}>
         <Search size={18} /><span>Find a file in {folder}</span><kbd>{modifier}</kbd><kbd>P</kbd>
@@ -56,7 +76,19 @@
     background:radial-gradient(ellipse at 50% 40%, color-mix(in srgb, var(--color-accent) 6%, transparent), transparent 62%), var(--editor-bg);
   }
   .waves { position:absolute; bottom:0; width:100%; height:30%; opacity:.32; pointer-events:none; z-index:-1; }
-  .start { margin:auto; width:min(344px, 88%); padding:28px 0 clamp(28px, 11vh, 100px); }
+  .start { margin:auto; width:min(438px, 88%); padding:28px 0 clamp(28px, 8vh, 80px); }
+  .idea { padding:12px 15px; margin-bottom:18px; border:1px solid var(--color-border); border-radius:13px; background:var(--color-bg-secondary); }
+  :global(.layout:has(.companion:not([hidden]))) .idea { display:none; }
+  .idea:focus-within { border-color:var(--highlight); }
+  .heading, .choices { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .heading { font-weight:600; color:var(--highlight); }
+  .heading small { color:var(--color-text-secondary); font-weight:400; }
+  .idea button { width:auto; font-size:12px; gap:7px; padding:0 9px; height:30px; }
+  .heading button { margin-left:auto; padding:0; gap:4px; }
+  .choices button { border-color:var(--color-border); background:var(--editor-bg); }
+  .choices button:hover { background:var(--color-surface-hover); }
+  textarea { display:block; width:100%; background:transparent; color:var(--color-text); font:inherit; font-size:15px; line-height:1.5; resize:vertical; min-height:48px; max-height:22vh; border:0; outline:none; padding:0; margin:12px 0; }
+  textarea::placeholder { color:var(--color-text-secondary); }
   h1 { display:flex; align-items:center; justify-content:center; gap:13px; font-size:44px; letter-spacing:-1.8px; font-weight:620; margin:0 0 35px; }
   button {
     display:flex; width:100%; align-items:center; gap:4px; padding:0 15px; height:44px;

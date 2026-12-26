@@ -1,5 +1,6 @@
 import { get } from 'svelte/store';
 import { activeActivity } from './activity-store';
+import { openDraft } from './clowd';
 import { editorStore } from '../stores/editor';
 import { workspaceStore } from '../stores/workspace';
 import { showConfirmPrompt, showLocalInputBox } from '../stores/windowPrompt';
@@ -240,6 +241,10 @@ const builtinCommandHandlers: Record<string, CommandHandler> = {
   'workbench.view.extensions': () => dispatchWindowEvent(WindowEventName.openExtensions),
   'workbench.action.openSettings': () => dispatchWindowEvent(WindowEventName.openSettings),
   'dscode.clowd': () => dispatchWindowEvent(WindowEventName.openClowd),
+  'dscode.clowd.ask': () => openDraft('Ask', '', activeEditorState().monacoInstance),
+  'dscode.clowd.plan': () => openDraft('Plan', '', activeEditorState().monacoInstance),
+  'dscode.clowd.edit': () => openDraft('Edit', '', activeEditorState().monacoInstance),
+  'dscode.clowd.tests': () => openDraft('Ask', 'Write tests for this code', activeEditorState().monacoInstance),
   'workbench.action.reloadWindow': () => window.location.reload(),
   'workbench.action.navigateBack': () => editorStore.navigate(-1),
   'workbench.action.navigateForward': () => editorStore.navigate(1),

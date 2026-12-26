@@ -15,6 +15,7 @@
   import { File, FileCode, FileJson, FileText, Columns2, Pin, X } from 'lucide-svelte';
   import ResizeHandle from './ResizeHandle.svelte';
   import Welcome from './Welcome.svelte';
+  import { openDraft } from '../lib/clowd';
   import { initializeMonaco } from '../main';
   import ContextMenu from './ContextMenu.svelte';
   import { systemCommands } from '../lib/contracts/commands';
@@ -196,6 +197,19 @@
     registerMouseHandlers(instance);
     const ctrl = monaco.KeyMod.CtrlCmd;
     const key = monaco.KeyCode;
+    for (const [mode, label, prompt] of [
+      ['Ask', 'Ask Clowd about Selection', ''],
+      ['Plan', 'Plan a Change with Clowd', ''],
+      ['Edit', 'Edit Selection with Clowd', ''],
+      ['Ask', 'Generate Tests with Clowd', 'Write tests for this code'],
+    ] as const) {
+      instance.addAction({
+        id: `dscode.clowd.${prompt ? 'tests' : mode.toLowerCase()}`,
+        label, precondition: 'editorHasSelection', contextMenuGroupId: '1_clowd',
+        keybindings: mode === 'Edit' ? [ctrl | key.KeyI] : [],
+        run: () => openDraft(mode, prompt, instance),
+      });
+    }
     instance.addCommand(ctrl | key.KeyS, () => {
       if (activeTab) void saveFile(activeTab.path);
     });

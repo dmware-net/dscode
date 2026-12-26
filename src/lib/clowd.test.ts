@@ -1,5 +1,16 @@
 import { expect, it } from 'vitest';
-import { conversation, replacement } from './clowd';
+import { conversation, planSteps, replacement } from './clowd';
+
+it('keeps plan progress manual and ignores numbered examples inside code', () => {
+  expect(planSteps('1. **Read** the file\n```\n2. example\n```\n- [x] Verify')).toEqual([
+    {title: 'Read the file', done: false}, {title: 'Verify', done: false},
+  ]);
+});
+
+it('drops complete older exchanges to fit the local UTF-8 request limit', () => {
+  const history = ['界'.repeat(22000), 'recent'].map(answer => ({answer, prompt: 'why', edit: false}));
+  expect(conversation(history, {prompt: 'next', edit: false}).map(m => m.content)).toEqual(['why', 'recent', 'next']);
+});
 
 it('includes only the last four completed turns and no implicit editor data', () => {
   const history = Array.from({length: 6}, (_, i) => ({

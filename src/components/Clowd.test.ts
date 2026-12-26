@@ -4,12 +4,14 @@ import { get } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
 import { diffStore } from '../stores/diffViewer';
 import Clowd from './Clowd.svelte';
+import { clowdDraft, openDraft } from '../lib/clowd';
 
 const editor = vi.hoisted(() => {
   const model = {
     uri: {fsPath: '/private/project/code.ts'},
     getVersionId: vi.fn(() => 1),
     getLanguageId: () => 'typescript',
+    getFullModelRange: () => ({isEmpty: () => false, startLineNumber: 1, endLineNumber: 8}),
     getValueLengthInRange: () => 3,
     getValueInRange: () => 'x++',
     isDisposed: () => false,
@@ -44,10 +46,45 @@ async function click(name: string) {
 }
 afterEach(() => {
   panel.$destroy();
+  clowdDraft.set(null);
   diffStore.set(null);
   vi.clearAllMocks();
   vi.mocked(invoke).mockReset();
   editor.getModel().getVersionId.mockReturnValue(1);
+});
+
+it('keeps an editor task through lazy loading and reconnect, without sending it', async () => {
+  vi.mocked(invoke).mockRejectedValueOnce('Offline').mockResolvedValue(undefined);
+  openDraft('Edit', 'Rename x', editor as never);
+  await mount();
+  expect(document.querySelector('textarea')?.value).toBe('Rename x');
+  expect(document.querySelector('details pre')?.textContent).toBe('x++');
+  expect(document.querySelector('button[aria-label="Send"]')?.hasAttribute('disabled')).toBe(true);
+  await click('Reconnect');
+  expect(document.querySelector('.modes [aria-pressed=true]')?.textContent?.trim()).toBe('Edit');
+  expect(vi.mocked(invoke).mock.calls.map(call => call[0])).toEqual(['clowd_status', 'clowd_status']);
+});
+
+it('turns a file plan into a separate editable request before reviewing the diff', async () => {
+  vi.mocked(invoke).mockResolvedValueOnce(undefined).mockResolvedValueOnce('1. Increment x').mockResolvedValueOnce('```ts\n++x\n```');
+  openDraft('Plan', 'Improve the counter');
+  await mount();
+  await click('File');
+  expect(document.querySelector('summary')?.textContent).toContain('L1–8');
+  await click('Send');
+  expect(JSON.stringify(vi.mocked(invoke).mock.calls[1])).toContain('implementation plan');
+  document.querySelector<HTMLElement>('.tracker summary')!.click();
+  document.querySelector<HTMLInputElement>('.tracker input')!.click();
+  await tick();
+  expect(document.querySelector('.tracker summary')?.textContent).toContain('1 of 1 marked done');
+  await click('Draft edit for step 1');
+  expect(document.querySelector('textarea')?.value).toContain('Increment x');
+  expect(invoke).toHaveBeenCalledTimes(2);
+  await click('Send');
+  expect(document.querySelector('.snippet pre')?.textContent).toBe('++x');
+  await click('Review edit');
+  expect(get(diffStore)?.originalContent).toBe('x++');
+  expect(editor.executeEdits).not.toHaveBeenCalled();
 });
 
 it('offers installation only on request and reconnects without sending code', async () => {

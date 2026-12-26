@@ -22,14 +22,10 @@ export class MarkdownString {
   }
 
   appendText(value: string): MarkdownString {
-    // Escape markdown special characters
     this.value += value
-      .replace(/\\/g, '\\\\')
-      .replace(/\*/g, '\\*')
-      .replace(/_/g, '\\_')
-      .replace(/\[/g, '\\[')
-      .replace(/\]/g, '\\]')
-      .replace(/`/g, '\\`');
+      .replace(/[\\`*_{}[\]()#+\-!~>]/g, '\\$&')
+      .replace(/^[ \t]+/gm, (indent) => '&nbsp;'.repeat(indent.length))
+      .replace(/\n/g, '\n\n');
     return this;
   }
 
@@ -39,9 +35,11 @@ export class MarkdownString {
   }
 
   appendCodeblock(value: string, language?: string): MarkdownString {
-    this.value += '\n```' + (language || '') + '\n';
+    const longestRun = Math.max(0, ...(value.match(/`+/g) ?? []).map((run) => run.length));
+    const fence = '`'.repeat(Math.max(3, longestRun + 1));
+    this.value += '\n' + fence + (language || '') + '\n';
     this.value += value;
-    this.value += '\n```\n';
+    this.value += '\n' + fence + '\n';
     return this;
   }
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { evaluateWhenClause } from './when-clause';
 import type { CommandContext } from './command-context';
 
@@ -22,6 +22,21 @@ function withCustom(custom: Record<string, unknown>): CommandContext {
 describe('evaluateWhenClause', () => {
   it('evaluates an unparseable clause to false', () => {
     expect(evaluateWhenClause('a === b', baseContext)).toBe(false);
+  });
+
+  it('logs one warning when the same unparseable clause is evaluated twice', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      const clause = 'x === y && z';
+      expect(evaluateWhenClause(clause, baseContext)).toBe(false);
+      expect(evaluateWhenClause(clause, baseContext)).toBe(false);
+
+      const warnings = warn.mock.calls.filter((call) => call[1] === clause);
+      expect(warnings).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('matches =~ regex literals against the left value', () => {

@@ -523,7 +523,12 @@ export class SemanticTokens {
 
 // SemanticTokensBuilder class
 export class SemanticTokensBuilder {
-  private _data: number[] = [];
+  private readonly _legend?: SemanticTokensLegend;
+  private readonly _tokens: [number, number, number, number, number][] = [];
+
+  constructor(legend?: SemanticTokensLegend) {
+    this._legend = legend;
+  }
 
   push(
     line: number,
@@ -531,12 +536,73 @@ export class SemanticTokensBuilder {
     length: number,
     tokenType: number,
     tokenModifiers?: number
+  ): void;
+  push(range: Range, tokenType: string, tokenModifiers?: readonly string[]): void;
+  push(
+    lineOrRange: number | Range,
+    charOrType: number | string,
+    lengthOrModifiers?: number | readonly string[],
+    tokenType?: number,
+    tokenModifiers?: number
   ): void {
-    this._data.push(line, char, length, tokenType, tokenModifiers || 0);
+    if (typeof lineOrRange === 'number') {
+      this._tokens.push([
+        lineOrRange,
+        charOrType as number,
+        lengthOrModifiers as number,
+        tokenType as number,
+        tokenModifiers || 0,
+      ]);
+      return;
+    }
+    this._pushRange(
+      lineOrRange,
+      charOrType as string,
+      (lengthOrModifiers as readonly string[] | undefined) ?? []
+    );
   }
 
+  private _pushRange(range: Range, tokenType: string, tokenModifiers: readonly string[]): void {
+    if (!this._legend) {
+      throw new Error('Legend must be provided in constructor');
+    }
+    if (range.start.line !== range.end.line) {
+      throw new Error('`range` cannot span multiple lines');
+    }
+
+    const type = this._legend.tokenTypes.indexOf(tokenType);
+    if (type === -1) {
+      throw new Error(`Token type "${tokenType}" is not in the provided legend`);
+    }
+
+    let modifiers = 0;
+    for (const name of tokenModifiers) {
+      const bit = this._legend.tokenModifiers.indexOf(name);
+      if (bit === -1) {
+        throw new Error(`Token modifier "${name}" is not in the provided legend`);
+      }
+      modifiers |= 1 << bit;
+    }
+
+    const { line, character } = range.start;
+    this._tokens.push([line, character, range.end.character - character, type, modifiers >>> 0]);
+  }
+
+  // Tokens are pushed at absolute positions; the result places each one
+  // relative to the token before it.
   build(resultId?: string): SemanticTokens {
-    return new SemanticTokens(new Uint32Array(this._data), resultId);
+    const sorted = [...this._tokens].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const data = new Uint32Array(sorted.length * 5);
+    let previousLine = 0;
+    let previousChar = 0;
+    sorted.forEach(([line, char, length, tokenType, tokenModifiers], i) => {
+      const deltaLine = line - previousLine;
+      const deltaChar = deltaLine === 0 ? char - previousChar : char;
+      data.set([deltaLine, deltaChar, length, tokenType, tokenModifiers], i * 5);
+      previousLine = line;
+      previousChar = char;
+    });
+    return new SemanticTokens(data, resultId);
   }
 }
 

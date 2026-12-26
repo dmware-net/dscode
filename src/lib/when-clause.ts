@@ -9,8 +9,15 @@ type Token =
   | { type: 'or' }
   | { type: 'eq' }
   | { type: 'neq' }
+  | { type: 'match' }
+  | { type: 'regex'; source: string; flags: string }
+  | { type: 'in' }
+  | { type: 'notIn' }
+  | { type: 'compare'; operator: '<' | '<=' | '>' | '>=' }
   | { type: 'lparen' }
   | { type: 'rparen' };
+
+const reportedExpressions = new Set<string>();
 
 export function evaluateWhenClause(
   expression: string | undefined,
@@ -24,8 +31,11 @@ export function evaluateWhenClause(
     const parser = new WhenClauseParser(tokenize(expression), context);
     return parser.parse();
   } catch (error) {
-    console.warn('[WhenClause] Falling back to permissive evaluation for:', expression, error);
-    return true;
+    if (!reportedExpressions.has(expression)) {
+      reportedExpressions.add(expression);
+      console.warn('[WhenClause] Unsupported when-clause, evaluating to false:', expression, error);
+    }
+    return false;
   }
 }
 
@@ -83,6 +93,47 @@ function tokenize(input: string): Token[] {
       continue;
     }
 
+    if (char === '=' && input[index + 1] === '~') {
+      tokens.push({ type: 'match' });
+      index += 2;
+      continue;
+    }
+
+    if (char === '<' || char === '>') {
+      const orEqual = input[index + 1] === '=';
+      tokens.push({ type: 'compare', operator: orEqual ? `${char}=` as '<=' | '>=' : char });
+      index += orEqual ? 2 : 1;
+      continue;
+    }
+
+    if (char === '/') {
+      index += 1;
+      let source = '';
+
+      while (index < input.length && input[index] !== '/') {
+        if (input[index] === '\\' && index + 1 < input.length) {
+          source += input[index];
+          index += 1;
+        }
+        source += input[index];
+        index += 1;
+      }
+
+      if (input[index] !== '/') {
+        throw new Error(`Unterminated regex near "${input.slice(index)}"`);
+      }
+      index += 1;
+
+      let flags = '';
+      while (index < input.length && /[a-z]/.test(input[index])) {
+        flags += input[index];
+        index += 1;
+      }
+
+      tokens.push({ type: 'regex', source, flags });
+      continue;
+    }
+
     if (char === '\'' || char === '"') {
       const quote = char;
       index += 1;
@@ -111,8 +162,15 @@ function tokenize(input: string): Token[] {
       throw new Error(`Unexpected token near "${input.slice(index)}"`);
     }
 
+    const notInMatch = value === 'not' ? /^\s+in(?![A-Za-z0-9._:$-])/.exec(input.slice(index)) : null;
+
     if (value === 'true' || value === 'false') {
       tokens.push({ type: 'boolean', value: value === 'true' });
+    } else if (value === 'in') {
+      tokens.push({ type: 'in' });
+    } else if (notInMatch) {
+      index += notInMatch[0].length;
+      tokens.push({ type: 'notIn' });
     } else {
       tokens.push({ type: 'identifier', value });
     }
@@ -200,13 +258,58 @@ class WhenClauseParser {
           : leftValue !== rightValue;
       }
 
+      if (operator?.type === 'match') {
+        this.advance();
+        const pattern = this.advance();
+        if (pattern?.type !== 'regex') {
+          throw new Error('Expected regex literal after =~');
+        }
+        return new RegExp(pattern.source, pattern.flags).test(String(leftValue ?? ''));
+      }
+
+      if (operator?.type === 'in' || operator?.type === 'notIn') {
+        this.advance();
+        const rightToken = this.advance();
+        if (!rightToken) {
+          throw new Error('Missing right-hand side of in');
+        }
+
+        const found = containsValue(this.resolveValue(rightToken), leftValue);
+        return operator.type === 'in' ? found : !found;
+      }
+
+      if (operator?.type === 'compare') {
+        this.advance();
+        const rightToken = this.advance();
+        if (!rightToken) {
+          throw new Error('Missing comparison value');
+        }
+
+        const left = toNumber(leftValue);
+        const right = toNumber(this.resolveComparisonValue(rightToken));
+        if (Number.isNaN(left) || Number.isNaN(right)) {
+          return false;
+        }
+
+        switch (operator.operator) {
+          case '<':
+            return left < right;
+          case '<=':
+            return left <= right;
+          case '>':
+            return left > right;
+          case '>=':
+            return left >= right;
+        }
+      }
+
       return toBoolean(leftValue);
     }
 
     throw new Error(`Unexpected token type: ${token.type}`);
   }
 
-  private resolveValue(token: Token): string | boolean | undefined {
+  private resolveValue(token: Token): unknown {
     if (token.type === 'string') {
       return token.value;
     }
@@ -247,7 +350,7 @@ class WhenClauseParser {
     }
   }
 
-  private resolveComparisonValue(token: Token): string | boolean | undefined {
+  private resolveComparisonValue(token: Token): unknown {
     const value = this.resolveValue(token);
 
     if (value !== undefined || token.type !== 'identifier') {
@@ -284,10 +387,34 @@ class WhenClauseParser {
   }
 }
 
-function toBoolean(value: string | boolean | undefined): boolean {
+function toBoolean(value: unknown): boolean {
   if (typeof value === 'boolean') {
     return value;
   }
 
   return Boolean(value);
+}
+
+function toNumber(value: unknown): number {
+  if (typeof value === 'number') {
+    return value;
+  }
+
+  if (typeof value === 'string' && value.trim() !== '') {
+    return Number(value);
+  }
+
+  return Number.NaN;
+}
+
+function containsValue(container: unknown, value: unknown): boolean {
+  if (Array.isArray(container)) {
+    return container.includes(value);
+  }
+
+  if (container && typeof container === 'object' && typeof value === 'string') {
+    return Object.prototype.hasOwnProperty.call(container, value);
+  }
+
+  return false;
 }

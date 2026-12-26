@@ -4,12 +4,13 @@ import { writable } from 'svelte/store';
 import { dispatchWindowEvent, WindowEventName } from './contracts/events';
 
 export type Mode = 'Ask' | 'Plan' | 'Edit';
-export const clowdDraft = writable<{mode: Mode; prompt: string; attachment?: Attachment; error?: string} | null>(null);
+export type Draft = {mode: Mode; prompt: string; attachment?: Attachment; error?: string; fresh?: boolean};
+export const clowdDraft = writable<Draft | null>(null);
 
 export function openDraft(mode: Mode, prompt: string, instance?: editor.ICodeEditor | null) {
   try {
     const attachment = instance === undefined ? undefined : captureSelection(instance);
-    clowdDraft.set({mode, prompt, attachment});
+    clowdDraft.set({mode, prompt, attachment, fresh: instance === undefined});
   } catch (error) {
     clowdDraft.set({mode, prompt, error: (error as Error).message});
   }

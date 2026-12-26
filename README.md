@@ -17,7 +17,9 @@ Start on the welcome screen or right-click selected code in either editor pane. 
 
 Expand **Plan** above the conversation to track numbered steps. Check off steps yourself or use the pencil to draft a change for one step. Checkmarks are manual and do not run commands or tests. A new plan replaces the checklist.
 
-Use **Selection** or **File** to attach up to 12,000 characters from the active editor, including unsaved changes. Expand the attachment to check it before sending. Each request includes up to four prior exchanges with their attachments, within a 64 KiB message budget. Hiding the panel keeps the conversation in memory; **New chat** clears it.
+Use **Selection** or **File** to attach up to 12,000 characters from the active editor, including unsaved changes. Expand the attachment to check it before sending. Each request includes up to four prior exchanges from the same task with their attachments, within a 64 KiB message budget.
+
+Use **+** to start a separate task. Open the task switcher below the Clowd header to resume or delete tasks. Each of the six available tasks keeps its own conversation, draft, attachments and checklist in memory until you delete it, reload or quit DSCode. Clowd generates one response at a time. You can draft in another task while it finishes. All tasks share the open editor and workspace.
 
 DSCode checks `127.0.0.1:11435/health` and uses the model loaded in Clowd. If API authentication is enabled, set `CLOWD_API_KEY` in DSCode's environment before starting the editor.
 

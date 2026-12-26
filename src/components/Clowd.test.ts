@@ -38,7 +38,7 @@ async function mount() {
 }
 async function click(name: string) {
   const button = Array.from(document.querySelectorAll('button')).find(b =>
-    (b.getAttribute('aria-label') || b.textContent?.trim()) === name);
+    !b.closest('[hidden]') && (b.getAttribute('aria-label') || b.textContent?.trim()) === name);
   expect(button?.disabled, `${name}: ${document.body.textContent}`).toBe(false);
   button!.click();
   await tick();
@@ -51,6 +51,35 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.mocked(invoke).mockReset();
   editor.getModel().getVersionId.mockReturnValue(1);
+});
+
+it('keeps a background reply and attachment out of another task and supports deletion', async () => {
+  let finish!: (answer: string) => void;
+  vi.mocked(invoke).mockResolvedValueOnce(undefined)
+    .mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce('Separate answer');
+  await mount();
+  await click('Explain this code');
+  await click('Send');
+  await click('New task');
+  const input = document.querySelector<HTMLTextAreaElement>('.task:not([hidden]) textarea')!;
+  input.value = 'Separate question';
+  input.dispatchEvent(new Event('input'));
+  await tick();
+  expect(document.querySelector<HTMLButtonElement>('.task:not([hidden]) [aria-label="Send"]')!.disabled).toBe(true);
+  finish('First answer');
+  await vi.waitFor(() => expect(document.querySelector('.progress')).toBeNull());
+  expect(input.value).toBe('Separate question');
+  await click('Send');
+  expect(vi.mocked(invoke).mock.calls[2][1]).toMatchObject({messages: [{role: 'user', content: 'Separate question'}]});
+  await click('Switch tasks');
+  await click('Open task 1');
+  expect(document.querySelector('.task:not([hidden]) .answer')?.textContent).toContain('First answer');
+  await click('Switch tasks');
+  await click('Delete task 1');
+  await click('Delete');
+  expect(document.body.textContent).not.toContain('First answer');
+  expect(document.querySelector('.task:not([hidden]) .answer')?.textContent).toContain('Separate answer');
 });
 
 it('keeps an editor task through lazy loading and reconnect, without sending it', async () => {

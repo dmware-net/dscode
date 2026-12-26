@@ -35,6 +35,10 @@ All publishing to crates.io, PyPI, and npm uses **OIDC-based trusted publishing*
 - Your working tree is clean.
 - You are on the `main` branch.
 - All CI checks on `main` are green.
+- `CHANGELOG.md` has a `## [X.Y.Z] - YYYY-MM-DD` section for the new version (move the
+  `[Unreleased]` entries under it). The Release workflow uses that section as the GitHub
+  Release notes and fails, before building anything, if it is missing. The docs page
+  `documentation/docs/changelog.md` is separate; update it too if it should show the release.
 
 ### Step-by-Step
 

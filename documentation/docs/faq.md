@@ -34,7 +34,7 @@ Find answers to the most common questions about DSCode below. Each question expa
 
 ??? question "Is DSCode free and open source?"
 
-    Yes. DSCode is fully open source and free to use. The project is dual-licensed under the **MIT License** and **Apache License 2.0**, giving you flexibility to use, modify, and distribute it in both personal and commercial contexts.
+    Yes. DSCode is fully open source and free to use. The project is licensed under the **MIT License**, so you can use, modify, and distribute it in both personal and commercial contexts.
 
     The source code is available on [GitHub](https://github.com/dmware-net/dscode).
 

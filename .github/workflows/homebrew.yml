@@ -19,12 +19,15 @@ on:
         description: 'Version to bump to (e.g. 0.2.0)'
         required: true
 
+permissions:
+  contents: read
+
 jobs:
   bump-cask:
     runs-on: macos-latest
     steps:
       - name: Bump DSCode cask
-        uses: macauley/action-homebrew-bump-cask@v1
+        uses: macauley/action-homebrew-bump-cask@445c42390d790569d938f9068d01af39ca030feb # v1.0.0
         with:
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           cask: dscode
